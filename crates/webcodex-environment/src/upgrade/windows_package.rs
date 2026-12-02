@@ -86,7 +86,8 @@ pub(super) fn windows_install_paths_equivalent(left: &Path, right: &Path) -> boo
 }
 
 fn windows_literal_install_path(path: &Path) -> Option<String> {
-    let text = path.to_str()?;
+    let text = path.to_str()?.replace('/', "\\");
+    let text = text.as_str();
     if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
         return literal_unc(unc).map(|body| format!(r"\\{body}"));
     }
