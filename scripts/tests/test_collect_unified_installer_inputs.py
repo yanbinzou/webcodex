@@ -174,6 +174,93 @@ class NativeManifestCollectorTests(unittest.TestCase):
         }, clear=True):
             with self.assertRaises(collector.CollectionError):
                 collector.validate_local_preview_context(SOURCE)
+        fork_branch = "refs/heads/cursor/cloudflare-named-tunnel-recovery-cc28"
+        fork_workflow = (
+            "yanbinzou/webcodex/.github/workflows/windows-unified-preview.yml@"
+            + fork_branch
+        )
+        fork = {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_REPOSITORY": "yanbinzou/webcodex",
+            "GITHUB_RUN_ID": "46802495246",
+            "GITHUB_WORKFLOW_REF": fork_workflow,
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_REF": fork_branch,
+            "GITHUB_SHA": SOURCE,
+            "EXPECTED_SHA": SOURCE,
+        }
+        with self.subTest("fork manual feature branch"), mock.patch.dict(os.environ, fork, clear=True):
+            collector.validate_local_preview_context(SOURCE)
+        with self.subTest("fork manual main"), mock.patch.dict(os.environ, {
+            **fork,
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_WORKFLOW_REF": (
+                "yanbinzou/webcodex/.github/workflows/windows-unified-preview.yml@refs/heads/main"
+            ),
+        }, clear=True):
+            collector.validate_local_preview_context(SOURCE)
+        with self.subTest("upstream feature branch dispatch"), mock.patch.dict(os.environ, {
+            **context,
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_REF": fork_branch,
+            "GITHUB_SHA": SOURCE,
+            "GITHUB_WORKFLOW_REF": (
+                "yyjeqhc/webcodex/.github/workflows/windows-unified-preview.yml@" + fork_branch
+            ),
+        }, clear=True):
+            with self.assertRaisesRegex(collector.CollectionError, "default-branch source"):
+                collector.validate_local_preview_context(SOURCE)
+        rejected = {
+            "pull request": {
+                **fork,
+                "GITHUB_EVENT_NAME": "pull_request",
+                "GITHUB_REF": "refs/pull/1/merge",
+                "GITHUB_HEAD_REF": "cursor/cloudflare-named-tunnel-recovery-cc28",
+                "GITHUB_BASE_REF": "main",
+                "GITHUB_SHA": "a" * 40,
+                "GITHUB_WORKFLOW_REF": (
+                    "yanbinzou/webcodex/.github/workflows/windows-unified-preview.yml@refs/pull/1/merge"
+                ),
+            },
+            "tag": {
+                **fork,
+                "GITHUB_REF": "refs/tags/v0.9.0",
+                "GITHUB_WORKFLOW_REF": (
+                    "yanbinzou/webcodex/.github/workflows/windows-unified-preview.yml@refs/tags/v0.9.0"
+                ),
+            },
+            "sha drift": {**fork, "GITHUB_SHA": "a" * 40},
+            "expected drift": {**fork, "EXPECTED_SHA": "a" * 40},
+            "empty branch": {
+                **fork,
+                "GITHUB_REF": "refs/heads/",
+                "GITHUB_WORKFLOW_REF": (
+                    "yanbinzou/webcodex/.github/workflows/windows-unified-preview.yml@refs/heads/"
+                ),
+            },
+            "dotdot branch": {
+                **fork,
+                "GITHUB_REF": "refs/heads/cursor/../main",
+                "GITHUB_WORKFLOW_REF": (
+                    "yanbinzou/webcodex/.github/workflows/windows-unified-preview.yml@refs/heads/cursor/../main"
+                ),
+            },
+        }
+        for label, env in rejected.items():
+            with self.subTest(fork=label), mock.patch.dict(os.environ, env, clear=True):
+                with self.assertRaises(collector.CollectionError):
+                    collector.validate_local_preview_context(SOURCE)
+        for label, workflow_ref in {
+            "release workflow": "yanbinzou/webcodex/.github/workflows/release-build.yml@" + fork_branch,
+            "upstream workflow file": (
+                "yyjeqhc/webcodex/.github/workflows/windows-unified-preview.yml@" + fork_branch
+            ),
+        }.items():
+            with self.subTest(fork=label), mock.patch.dict(os.environ, {
+                **fork, "GITHUB_WORKFLOW_REF": workflow_ref,
+            }, clear=True):
+                with self.assertRaisesRegex(collector.CollectionError, "dedicated Preview workflow"):
+                    collector.validate_local_preview_context(SOURCE)
 
     def test_rejects_mismatched_ci_context_before_probing_or_publishing(self):
         for variable in CI_CONTEXT:

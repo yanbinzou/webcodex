@@ -107,16 +107,49 @@ def copy_file(source: Path, target: Path) -> None:
     if package.sha256_file(source) != package.sha256_file(target):
         raise CollectionError(f"copied native artifact digest mismatch: {source.name}")
 
-PREVIEW_WORKFLOW = "yyjeqhc/webcodex/.github/workflows/windows-unified-preview.yml"
+UPSTREAM_REPO = "yyjeqhc/webcodex"
+# The owner's fork can manually build an unsigned Preview from a branch.
+# This repository is not granted the upstream PR or release identity.
+FORK_MANUAL_REPO = "yanbinzou/webcodex"
+PREVIEW_WORKFLOW_PATH = ".github/workflows/windows-unified-preview.yml"
+PREVIEW_WORKFLOW = f"{UPSTREAM_REPO}/{PREVIEW_WORKFLOW_PATH}"
 PREVIEW_PR_BRANCH = "fix/1394-windows-v043-upgrade"
+_BRANCH_PART = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _is_branch_ref(git_ref: str) -> bool:
+    """Accept refs/heads/<name>, including a slash inside the branch name."""
+    prefix = "refs/heads/"
+    if not git_ref.startswith(prefix) or not git_ref.isascii():
+        return False
+    branch = git_ref[len(prefix):]
+    if not branch or branch.startswith("/") or branch.endswith("/") or "//" in branch:
+        return False
+    for part in branch.split("/"):
+        if (not part or part in {".", ".."} or part.startswith("-")
+                or part.endswith(".lock") or part.endswith(".")):
+            return False
+        if _BRANCH_PART.fullmatch(part) is None:
+            return False
+    return True
+
+
+def _require_preview_workflow(workflow_ref: str, repository: str, allowed_refs: tuple[str, ...]) -> None:
+    workflow = f"{repository}/{PREVIEW_WORKFLOW_PATH}"
+    if workflow_ref not in {f"{workflow}@{ref}" for ref in allowed_refs}:
+        raise CollectionError("Local Preview must use the dedicated Preview workflow, never release-build")
 
 
 def validate_local_preview_context(source_sha: str) -> None:
-    """Allow unsigned Preview only off-CI or in its designated GitHub CI job.
+    """Allow unsigned Preview off-CI, in its upstream CI job, or by manual fork dispatch.
 
     A GitHub pull_request event's GITHUB_SHA is the synthetic merge commit,
     not the explicitly checked-out PR head; EXPECTED_SHA binds that checkout.
-    These checks never turn an unsigned Preview into release provenance.
+    Upstream accepts only its designated PR and a manual dispatch of main.
+    The owner's fork accepts workflow_dispatch of a refs/heads/* checkout whose
+    GITHUB_SHA is that exact source. Tags, pull requests, and release-build
+    stay rejected. These checks never turn an unsigned Preview into release
+    provenance: the manifest still records webcodex/local-preview and run id 0.
     """
     variables = ("GITHUB_RUN_ID", "GITHUB_WORKFLOW_REF", "GITHUB_SHA")
     if all(os.environ.get(name) is None for name in variables):
@@ -129,12 +162,18 @@ def validate_local_preview_context(source_sha: str) -> None:
     git_ref = os.environ.get("GITHUB_REF", "")
     ci_sha = os.environ.get("GITHUB_SHA", "")
     expected_sha = os.environ.get("EXPECTED_SHA", "")
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
     if (os.environ.get("GITHUB_ACTIONS") != "true"
-            or os.environ.get("GITHUB_REPOSITORY") != "yyjeqhc/webcodex"
+            or repository not in {UPSTREAM_REPO, FORK_MANUAL_REPO}
             or not run_id.isascii() or not run_id.isdigit() or int(run_id) <= 0
             or not MAX_SOURCE_SHA.fullmatch(ci_sha)
             or expected_sha != source_sha):
         raise CollectionError("Local Preview requires its dedicated, source-bound GitHub workflow")
+    if repository == FORK_MANUAL_REPO:
+        if event != "workflow_dispatch" or not _is_branch_ref(git_ref) or ci_sha != source_sha:
+            raise CollectionError("Fork Local Preview requires a manual branch dispatch of the exact source")
+        _require_preview_workflow(workflow_ref, repository, (git_ref,))
+        return
     if event == "pull_request":
         if (not re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", git_ref)
                 or os.environ.get("GITHUB_HEAD_REF") != PREVIEW_PR_BRANCH
@@ -149,8 +188,7 @@ def validate_local_preview_context(source_sha: str) -> None:
         allowed_refs = (git_ref,)
     else:
         raise CollectionError("Local Preview cannot run under this GitHub event")
-    if workflow_ref not in {f"{PREVIEW_WORKFLOW}@{ref}" for ref in allowed_refs}:
-        raise CollectionError("Local Preview must use the dedicated Preview workflow, never release-build")
+    _require_preview_workflow(workflow_ref, UPSTREAM_REPO, allowed_refs)
 
 
 def collect(args: argparse.Namespace) -> dict[str, Any]:
