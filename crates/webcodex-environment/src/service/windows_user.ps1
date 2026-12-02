@@ -138,6 +138,178 @@ public static class WebCodexTaskArgv {
         }
         return $true
     }
+    function Initialize-LimitedProcess {
+        if ('WebCodexLimitedProcess' -as [type]) { return }
+        # CIM hides ExecutablePath and CommandLine from a non-elevated caller.
+        # Read the same facts with PROCESS_QUERY_LIMITED_INFORMATION. A missing
+        # fact stays missing; nothing here guesses by process name.
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+public static class WebCodexLimitedProcess {
+    [StructLayout(LayoutKind.Sequential)]
+    struct UnicodeString {
+        public ushort Length;
+        public ushort MaximumLength;
+        public IntPtr Buffer;
+    }
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern SafeWaitHandle OpenProcess(uint access, bool inherit, uint processId);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    private static extern bool QueryFullProcessImageNameW(SafeWaitHandle process, uint flags, StringBuilder name, ref uint size);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool GetProcessTimes(SafeWaitHandle process, out long creation, out long exit, out long kernel, out long user);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    private static extern bool OpenProcessToken(SafeWaitHandle process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    private static extern bool GetTokenInformation(IntPtr token, int information, IntPtr buffer, uint length, out uint returned);
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    private static extern bool ConvertSidToStringSidW(IntPtr sid, out IntPtr text);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr value);
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(SafeWaitHandle process, int information, IntPtr buffer, uint length, out uint returned);
+    public sealed class Identity {
+        public string ExecutablePath;
+        public string CommandLine;
+        public string Sid;
+        public DateTime CreationDateUtc;
+        public bool HasCreationDate;
+    }
+    public static Identity Read(uint processId) {
+        if (processId == 0) return null;
+        SafeWaitHandle process = OpenProcess(0x00001000, false, processId);
+        if (process.IsInvalid) { process.Dispose(); return null; }
+        try {
+            Identity identity = new Identity();
+            StringBuilder image = new StringBuilder(32768);
+            uint size = (uint)image.Capacity;
+            if (QueryFullProcessImageNameW(process, 0, image, ref size) && size > 0 && size <= 32767)
+                identity.ExecutablePath = image.ToString(0, (int)size);
+            identity.CommandLine = CommandLine(process);
+            identity.Sid = OwnerSid(process);
+            long creation, exit, kernel, user;
+            if (GetProcessTimes(process, out creation, out exit, out kernel, out user) && creation != 0) {
+                identity.CreationDateUtc = DateTime.FromFileTimeUtc(creation);
+                identity.HasCreationDate = true;
+            }
+            if (String.IsNullOrEmpty(identity.ExecutablePath) && String.IsNullOrEmpty(identity.CommandLine) &&
+                String.IsNullOrEmpty(identity.Sid) && !identity.HasCreationDate) return null;
+            return identity;
+        } finally { process.Dispose(); }
+    }
+    private static string CommandLine(SafeWaitHandle process) {
+        uint needed;
+        int status = NtQueryInformationProcess(process, 60, IntPtr.Zero, 0, out needed);
+        const int mismatch = unchecked((int)0xC0000004);
+        const int tooSmall = unchecked((int)0xC0000023);
+        int header = Marshal.SizeOf(typeof(UnicodeString));
+        int maximum = header + (32767 + 1) * 2;
+        if ((status != mismatch && status != tooSmall) || needed < (uint)header || needed > (uint)maximum) return null;
+        IntPtr buffer = Marshal.AllocHGlobal((int)needed);
+        try {
+            uint returned;
+            status = NtQueryInformationProcess(process, 60, buffer, needed, out returned);
+            if (status < 0 || returned < (uint)header || returned > needed) return null;
+            UnicodeString text = (UnicodeString)Marshal.PtrToStructure(buffer, typeof(UnicodeString));
+            int length = text.Length;
+            long start = buffer.ToInt64();
+            long pointer = text.Buffer.ToInt64();
+            if (length <= 0 || (length % 2) != 0 || length / 2 > 32767 || text.MaximumLength < text.Length ||
+                (pointer % 2) != 0 || pointer < start + header || pointer + length > start + returned) return null;
+            string value = Marshal.PtrToStringUni(text.Buffer, length / 2);
+            if (String.IsNullOrEmpty(value) || value.IndexOf('\0') >= 0) return null;
+            return value;
+        } finally { Marshal.FreeHGlobal(buffer); }
+    }
+    private static string OwnerSid(SafeWaitHandle process) {
+        IntPtr token;
+        if (!OpenProcessToken(process, 0x0008, out token)) return null;
+        try {
+            uint needed;
+            GetTokenInformation(token, 1, IntPtr.Zero, 0, out needed);
+            if (Marshal.GetLastWin32Error() != 122 || needed < (uint)IntPtr.Size || needed > 4096) return null;
+            IntPtr buffer = Marshal.AllocHGlobal((int)needed);
+            try {
+                uint returned;
+                if (!GetTokenInformation(token, 1, buffer, needed, out returned) || returned > needed) return null;
+                IntPtr sid = Marshal.ReadIntPtr(buffer);
+                IntPtr text;
+                if (!ConvertSidToStringSidW(sid, out text) || text == IntPtr.Zero) return null;
+                try { return Marshal.PtrToStringUni(text); }
+                finally { LocalFree(text); }
+            } finally { Marshal.FreeHGlobal(buffer); }
+        } finally { CloseToken(token); }
+    }
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool CloseHandle(IntPtr handle);
+    private static void CloseToken(IntPtr token) { if (token != IntPtr.Zero) CloseHandle(token); }
+}
+'@ | Out-Null
+    }
+    function Read-LimitedProcess($processId) {
+        Initialize-LimitedProcess
+        return [WebCodexLimitedProcess]::Read([uint32]$processId)
+    }
+    function Complete-ProcessView($cim) {
+        if ($null -eq $cim -or -not $cim.ProcessId) { return $null }
+        $image = [string]$cim.ExecutablePath
+        $command = [string]$cim.CommandLine
+        $birth = $cim.CreationDate
+        $native = $null
+        if ([string]::IsNullOrEmpty($image) -or [string]::IsNullOrEmpty($command) -or $null -eq $birth) {
+            $native = Read-LimitedProcess $cim.ProcessId
+            if ($null -eq $native) { return $null }
+            if ([string]::IsNullOrEmpty($image)) {
+                if ([string]::IsNullOrEmpty([string]$native.ExecutablePath)) { return $null }
+                $image = [string]$native.ExecutablePath
+            } elseif (-not [string]::IsNullOrEmpty([string]$native.ExecutablePath) -and
+                -not (Executable-PathMatches $image ([string]$native.ExecutablePath))) { return $null }
+            if ([string]::IsNullOrEmpty($command)) {
+                if ([string]::IsNullOrEmpty([string]$native.CommandLine)) { return $null }
+                $command = [string]$native.CommandLine
+            } elseif (-not [string]::IsNullOrEmpty([string]$native.CommandLine) -and
+                $command -cne [string]$native.CommandLine) { return $null }
+            if ($null -eq $birth) {
+                if (-not $native.HasCreationDate) { return $null }
+                $birth = $native.CreationDateUtc
+            }
+        }
+        return [pscustomobject]@{
+            ProcessId = [uint32]$cim.ProcessId
+            ParentProcessId = $cim.ParentProcessId
+            ExecutablePath = $image
+            CommandLine = $command
+            CreationDate = $birth
+            Native = $native
+        }
+    }
+    function Confirm-ProcessSid($cim, $view) {
+        $cimSid = $null
+        try {
+            $owner = Invoke-CimMethod -InputObject $cim -MethodName GetOwnerSid -OperationTimeoutSec 5
+            if ($owner.ReturnValue -eq 0 -and -not [string]::IsNullOrEmpty([string]$owner.Sid)) {
+                $cimSid = [string]$owner.Sid
+            }
+        } catch { $cimSid = $null }
+        $nativeSid = $null
+        if ($null -ne $view.Native -and -not [string]::IsNullOrEmpty([string]$view.Native.Sid)) {
+            $nativeSid = [string]$view.Native.Sid
+        } elseif ([string]::IsNullOrEmpty($cimSid)) {
+            $native = Read-LimitedProcess $view.ProcessId
+            if ($null -ne $native -and -not [string]::IsNullOrEmpty([string]$native.Sid)) {
+                $nativeSid = [string]$native.Sid
+            }
+        }
+        if (-not [string]::IsNullOrEmpty($cimSid) -and -not [string]::IsNullOrEmpty($nativeSid) -and
+            $cimSid -cne $nativeSid) { return $false }
+        $sid = $cimSid
+        if ([string]::IsNullOrEmpty($sid)) { $sid = $nativeSid }
+        return -not [string]::IsNullOrEmpty($sid) -and $sid -ceq $inputData.sid
+    }
     function Read-ActionProcess($task) {
         if (!(Owned-Task $task) -or $task.State -ne 4) { return $null }
         $instances = $task.GetInstances(0)
@@ -158,22 +330,28 @@ public static class WebCodexTaskArgv {
         for ($pass = 0; $pass -lt 2; $pass++) {
             $candidates = @(Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = " + $enginePid) -Property ProcessId,ExecutablePath,CommandLine,CreationDate -OperationTimeoutSec 5)
             if ($candidates.Count -ne 1) { return $null }
-            $matched = $candidates[0]
-            if ($matched.ProcessId -ne $enginePid -or !(Action-Matches $matched $action.Path $action.Arguments) -or $null -eq $matched.CreationDate) { return $null }
-            $owner = Invoke-CimMethod -InputObject $matched -MethodName GetOwnerSid -OperationTimeoutSec 5
-            if ($owner.ReturnValue -ne 0 -or $owner.Sid -cne $inputData.sid) { return $null }
+            $cim = $candidates[0]
+            $matched = Complete-ProcessView $cim
+            if ($null -eq $matched -or $matched.ProcessId -ne $enginePid -or !(Action-Matches $matched $action.Path $action.Arguments) -or $null -eq $matched.CreationDate) { return $null }
+            if (-not (Confirm-ProcessSid $cim $matched)) { return $null }
             if ($pass -eq 1 -and $matched.CreationDate -ne $hostBirth) { return $null }
             $hostBirth = $matched.CreationDate
             if ($hosted) {
                 # The GUI action owns exactly one managed direct worker. Never
                 # select by executable name, heartbeat, or an unrelated engine.
                 $children = @(Get-CimInstance -ClassName Win32_Process -Filter ("ParentProcessId = " + $enginePid) -Property ProcessId,ParentProcessId,ExecutablePath,CommandLine,CreationDate -OperationTimeoutSec 5)
-                $matchesWorker = @($children | Where-Object { $_.ParentProcessId -eq $enginePid -and (Action-Matches $_ $inputData.program $inputData.arguments) })
+                $matchesWorker = @()
+                foreach ($child in $children) {
+                    if ($child.ParentProcessId -ne $enginePid) { continue }
+                    $view = Complete-ProcessView $child
+                    if ($null -ne $view -and (Action-Matches $view $inputData.program $inputData.arguments)) {
+                        $matchesWorker += [pscustomobject]@{ View = $view; Cim = $child }
+                    }
+                }
                 if ($matchesWorker.Count -ne 1) { return $null }
-                $matched = $matchesWorker[0]
+                $matched = $matchesWorker[0].View
                 if (!$matched.ProcessId -or $null -eq $matched.CreationDate -or $matched.CreationDate -lt $hostBirth) { return $null }
-                $owner = Invoke-CimMethod -InputObject $matched -MethodName GetOwnerSid -OperationTimeoutSec 5
-                if ($owner.ReturnValue -ne 0 -or $owner.Sid -cne $inputData.sid) { return $null }
+                if (-not (Confirm-ProcessSid $matchesWorker[0].Cim $matched)) { return $null }
             }
             if ($pass -eq 1 -and ($matched.ProcessId -ne $worker.ProcessId -or $matched.CreationDate -ne $worker.CreationDate)) { return $null }
             $worker = $matched
@@ -214,31 +392,58 @@ public static class WebCodexTaskProcessWait {
     private static extern SafeWaitHandle OpenProcess(uint access, bool inherit, uint processId);
     [DllImport("kernel32.dll", SetLastError=true)]
     private static extern uint WaitForSingleObject(SafeWaitHandle process, uint milliseconds);
-    public static SafeWaitHandle Open(uint processId) {
-        // Observation/synchronization only: never acquire termination rights.
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool GetExitCodeProcess(SafeWaitHandle process, out uint exitCode);
+    public sealed class Observation {
+        public SafeWaitHandle Handle;
+        public bool LimitedOnly;
+    }
+    public static Observation Open(uint processId) {
+        // Prefer synchronization. A higher-integrity task can deny SYNCHRONIZE
+        // to this medium-integrity installer while still allowing limited query.
+        // That query handle pins the process object, so the exit code cannot
+        // belong to a reused PID. Never request termination rights.
         SafeWaitHandle handle = OpenProcess(0x00101000, false, processId);
+        bool limited = false;
         if (handle.IsInvalid) {
             int error = Marshal.GetLastWin32Error();
             handle.Dispose();
-            throw new Win32Exception(error);
+            if (error != 5) throw new Win32Exception(error);
+            handle = OpenProcess(0x00001000, false, processId);
+            if (handle.IsInvalid) {
+                error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                throw new Win32Exception(error);
+            }
+            limited = true;
         }
-        return handle;
+        return new Observation { Handle = handle, LimitedOnly = limited };
     }
-    public static bool Exited(SafeWaitHandle process) {
-        uint result = WaitForSingleObject(process, 0);
-        if (result == 0) return true;
-        if (result == 258) return false;
-        throw new Win32Exception(Marshal.GetLastWin32Error());
+    public static bool Exited(SafeWaitHandle process, bool limitedOnly) {
+        if (!limitedOnly) {
+            uint result = WaitForSingleObject(process, 0);
+            if (result == 0) return true;
+            if (result == 258) return false;
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        uint code;
+        if (!GetExitCodeProcess(process, out code)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        // STILL_ACTIVE. Exit code 259 stays unconfirmed until the deadline.
+        return code != 259;
     }
 }
 '@ | Out-Null
     }
     function Open-TaskProcessWait($processId) {
         Initialize-TaskProcessWait
-        return [WebCodexTaskProcessWait]::Open([uint32]$processId)
+        $opened = [WebCodexTaskProcessWait]::Open([uint32]$processId)
+        $handle = [pscustomobject]@{ Native = $opened.Handle; LimitedOnly = [bool]$opened.LimitedOnly }
+        $handle | Add-Member ScriptProperty IsClosed { $this.Native.IsClosed }
+        $handle | Add-Member ScriptMethod Dispose { $this.Native.Dispose() }
+        return $handle
     }
     function Test-TaskProcessExited($handle) {
-        return [WebCodexTaskProcessWait]::Exited($handle)
+        return [WebCodexTaskProcessWait]::Exited($handle.Native, [bool]$handle.LimitedOnly)
     }
     function Close-TaskProcessWait($handles) {
         foreach ($handle in $handles) { $handle.Dispose() }
