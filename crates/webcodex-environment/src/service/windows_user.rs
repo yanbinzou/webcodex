@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 mod native;
 
 const SCRIPT: &str = include_str!("windows_user.ps1");
+const TASK_SCRIPT_BOOTSTRAP: &str =
+    "$ErrorActionPreference='Stop'; & ([scriptblock]::Create($env:WEBCODEX_TASK_SCRIPT))";
 
 #[derive(Clone, serde::Serialize)]
 struct TaskPlan {
@@ -334,14 +336,18 @@ fn call_value(spec: &ServiceSpec, operation: &str) -> Result<Value, ServiceError
         })?;
     let mut command =
         std::process::Command::new(root.join("System32/WindowsPowerShell/v1.0/powershell.exe"));
+    // The task script no longer fits in CreateProcess's 32,767-character
+    // command line. Keep that argument a fixed bootstrap and pass the script
+    // in the environment, the same way the parser tests already do.
     command
         .args([
             "-NoLogo",
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            SCRIPT,
+            TASK_SCRIPT_BOOTSTRAP,
         ])
+        .env("WEBCODEX_TASK_SCRIPT", SCRIPT)
         .env("WEBCODEX_SERVICE_REQUEST", request)
         .creation_flags(0x08000000);
     let output = command.bounded_output().map_err(|_| {
@@ -496,6 +502,8 @@ mod tests {
             .contains("$env:SECRET"));
         assert!(!SCRIPT.contains("Invoke-Expression"));
         assert!(!SCRIPT.contains("HighestAvailable"));
+        assert!(TASK_SCRIPT_BOOTSTRAP.len() < 512);
+        assert!(!TASK_SCRIPT_BOOTSTRAP.contains("Read-ActionProcess"));
         assert!(SCRIPT.contains("$folder.RegisterTaskDefinition($inputData.name, $definition, 2,"));
         let mut other = spec.clone();
         other.config_identity.push_str("-other");
