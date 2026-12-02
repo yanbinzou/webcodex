@@ -99,6 +99,12 @@ pub async fn run_cloudflare_tunnel_with_stop(
                         .token_file
                         .as_deref()
                         .ok_or("cloudflare_token_unavailable")?,
+                    profile.transport_protocol,
+                    &profile
+                        .readiness_path
+                        .parent()
+                        .unwrap_or(std::path::Path::new("."))
+                        .join("diagnostics"),
                     deadline,
                 )
                 .await

@@ -249,6 +249,7 @@ impl DesktopCore {
                         provider: request.provider,
                         token: token.as_ref(),
                         ingress_port: None,
+                        transport_protocol: request.transport_protocol,
                     },
                 )
                 .await
@@ -258,6 +259,7 @@ impl DesktopCore {
         if request.cloudflare_token.is_some()
             || request.expected_target.is_some()
             || request.oauth_dynamic_registration_enabled.is_some()
+            || request.transport_protocol.is_some()
         {
             return Err(connection_missing());
         }
@@ -809,6 +811,7 @@ fn persistent_connection_projection(
             source: crate::models::TunnelConfigSource::Environment,
             host_mode: profile.host_mode,
             server_restart_required,
+            transport_protocol: profile.transport_protocol,
         },
         runtime,
     }

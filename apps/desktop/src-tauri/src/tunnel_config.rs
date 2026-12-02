@@ -58,6 +58,11 @@ pub struct TunnelProfileConfigSnapshot {
     pub source: TunnelConfigSource,
     pub host_mode: webcodex_environment::TunnelHostMode,
     pub server_restart_required: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "webcodex_environment::CloudflareTransportProtocol::is_auto"
+    )]
+    pub transport_protocol: webcodex_environment::CloudflareTransportProtocol,
 }
 
 #[derive(Clone)]
@@ -98,6 +103,8 @@ pub struct TunnelProfileRequest {
     #[serde(default)]
     pub host_mode: webcodex_environment::TunnelHostMode,
     pub expected_revision: Option<u64>,
+    #[serde(default)]
+    pub transport_protocol: Option<webcodex_environment::CloudflareTransportProtocol>,
 }
 
 // First-run/Quick Share legacy default controls; never select an arbitrary profile.
@@ -254,6 +261,7 @@ impl TunnelConfig {
                     source: safe.source,
                     host_mode: webcodex_environment::TunnelHostMode::Standalone,
                     server_restart_required: false,
+                    transport_protocol: webcodex_environment::CloudflareTransportProtocol::Auto,
                 })
             })
             .collect()
@@ -297,6 +305,7 @@ impl TunnelConfig {
             || request.cloudflare_token.is_some()
             || request.expected_target.is_some()
             || request.oauth_dynamic_registration_enabled.is_some()
+            || request.transport_protocol.is_some()
         {
             return Err(DesktopError::new(
                 "cloudflare_environment_required",
@@ -459,6 +468,7 @@ impl TunnelConfig {
                         autostart,
                         host_mode: webcodex_environment::TunnelHostMode::Standalone,
                         expected_revision: None,
+                        transport_protocol: None,
                     },
                 )?;
                 Ok(())

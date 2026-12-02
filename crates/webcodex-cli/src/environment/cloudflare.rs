@@ -14,7 +14,8 @@ pub(super) fn validate_input(input: &Input) -> Result<(), String> {
         || input.name.is_some()
         || input.autostart.is_some()
         || input.oauth_dynamic_registration_enabled.is_some()
-        || input.ingress_port.is_some())
+        || input.ingress_port.is_some()
+        || input.transport_protocol.is_some())
         && input.command != "configure-tunnel"
     {
         return Err("Tunnel provider configuration options apply only to configure-tunnel".into());
@@ -80,6 +81,20 @@ pub(super) fn validate_input(input: &Input) -> Result<(), String> {
     {
         return Err("Quick Tunnel profiles do not accept credentials, a Tunnel identity or a saved public origin".into());
     }
+    if input
+        .transport_protocol
+        .is_some_and(|protocol| !protocol.is_auto())
+        && input.tunnel_provider == Some(ServerTunnelProvider::CloudflareQuick)
+    {
+        return Err(
+            "Quick Tunnel always uses HTTP/2 and does not accept --protocol quic or http2".into(),
+        );
+    }
+    if input.transport_protocol.is_some()
+        && input.tunnel_provider == Some(ServerTunnelProvider::Openai)
+    {
+        return Err("Cloudflare transport protocol applies only to a Named Tunnel".into());
+    }
     Ok(())
 }
 
@@ -104,7 +119,8 @@ pub(super) fn selected_provider(
             || input.public_origin.is_some()
             || input.tunnel_id.is_some()
             || input.oauth_dynamic_registration_enabled.is_some()
-            || input.ingress_port.is_some())
+            || input.ingress_port.is_some()
+            || input.transport_protocol.is_some())
     {
         return Err("Cloudflare options require the selected Cloudflare provider; OpenAI credentials use --credentials-file".into());
     }
@@ -211,6 +227,7 @@ pub(super) async fn configure(
         expected_revision: input.expected_revision,
         token: token.as_ref(),
         ingress_port: input.ingress_port,
+        transport_protocol: input.transport_protocol,
     };
     let result = backend
         .configure_cloudflare_tunnel_profile(store, &request)

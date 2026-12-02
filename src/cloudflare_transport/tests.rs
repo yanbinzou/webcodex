@@ -12,6 +12,47 @@ async fn cloudflare_expired_start_deadline_does_not_spawn_a_child() {
 }
 
 #[test]
+fn quick_launch_stays_on_http2_and_named_protocol_is_explicit_only_when_selected() {
+    let config = Path::new("empty-config.yml");
+    let token = Path::new("tunnel-token");
+    let args = |protocol: Option<&str>, metrics: Option<u16>, ingress: Option<&str>| {
+        let mut command = Command::new("cloudflared");
+        append_launch_args(
+            &mut command,
+            config,
+            metrics,
+            protocol,
+            ingress,
+            ingress.is_none().then_some(token),
+        );
+        command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    let quick = args(Some("http2"), None, Some("http://127.0.0.1:2345"));
+    assert!(quick.windows(2).any(|pair| pair == ["--protocol", "http2"]));
+    assert!(quick
+        .windows(2)
+        .any(|pair| pair == ["--url", "http://127.0.0.1:2345"]));
+    assert!(!quick.iter().any(|arg| arg == "quic" || arg == "--metrics"));
+    let auto = args(None, Some(8081), None);
+    assert!(!auto.windows(2).any(|pair| pair[0] == "--protocol"));
+    assert!(auto
+        .windows(2)
+        .any(|pair| pair == ["--metrics", "127.0.0.1:8081"]));
+    assert!(auto
+        .windows(3)
+        .any(|items| items == ["--no-autoupdate", "run", "--token-file"]));
+    let http2 = args(Some("http2"), Some(8081), None);
+    assert!(http2.windows(2).any(|pair| pair == ["--protocol", "http2"]));
+    assert!(http2.iter().any(|arg| arg == "run"));
+    let quic = args(Some("quic"), Some(8081), None);
+    assert!(quic.windows(2).any(|pair| pair == ["--protocol", "quic"]));
+    assert!(!quic.iter().any(|arg| arg == "http2"));
+}
+
+#[test]
 fn cloudflare_output_discards_oversized_lines_and_keeps_draining() {
     let mut bytes = vec![b'x'; MAX_LINE_BYTES + 1];
     bytes.extend_from_slice(b"https://poison.trycloudflare.com\n");
@@ -315,10 +356,13 @@ mod real_process {
         let token_dir = tempfile::tempdir().unwrap();
         let token_file = token_dir.path().join("token");
         write_new_private(&token_file, b"private-fixture-token").unwrap();
+        let diagnostics = tempfile::tempdir().unwrap();
         let mut transport = CloudflareTransport::start_named(
             &binary,
             "https://mcp.example.test",
             &token_file,
+            webcodex_environment::CloudflareTransportProtocol::Auto,
+            diagnostics.path(),
             Instant::now() + Duration::from_secs(3),
         )
         .await

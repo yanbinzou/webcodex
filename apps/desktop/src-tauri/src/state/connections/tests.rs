@@ -42,6 +42,7 @@ fn native_connection_observations_survive_desktop_state_reads() {
             source: crate::models::TunnelConfigSource::File,
             host_mode: webcodex_environment::TunnelHostMode::Standalone,
             server_restart_required: false,
+            transport_protocol: webcodex_environment::CloudflareTransportProtocol::Auto,
         },
         runtime: ConnectionRuntimeSnapshot {
             lifecycle: ConnectionLifecycle::Running,
@@ -98,6 +99,7 @@ async fn connection_resume_uses_current_profile_preferences_without_enabling_sto
                         autostart,
                         host_mode: webcodex_environment::TunnelHostMode::Standalone,
                         expected_revision: None,
+                        transport_protocol: None,
                     },
                 )
                 .unwrap();
@@ -161,6 +163,7 @@ fn environment_profile(
         revision: 3,
         installed: host_mode == webcodex_environment::TunnelHostMode::Standalone,
         started: false,
+        transport_protocol: webcodex_environment::CloudflareTransportProtocol::Auto,
     }
 }
 

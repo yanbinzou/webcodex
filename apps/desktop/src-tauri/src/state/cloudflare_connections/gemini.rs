@@ -175,6 +175,7 @@ async fn prepare_profile(
                 oauth_dynamic_registration_enabled: Some(true),
                 token: None,
                 ingress_port: None,
+                transport_protocol: None,
             },
         )
         .await

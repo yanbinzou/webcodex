@@ -76,6 +76,26 @@ pub struct CloudflareConnectionStatus {
     pub applied_revision: Option<u64>,
     pub local_target: String,
     pub reason_code: Option<String>,
+    #[serde(default = "default_configured_protocol")]
+    pub configured_protocol: String,
+    #[serde(default)]
+    pub active_protocol: Option<String>,
+    #[serde(default)]
+    pub protocol_fallback: bool,
+    #[serde(default)]
+    pub edge_connections: u32,
+    #[serde(default)]
+    pub reconnect_count: u64,
+    #[serde(default)]
+    pub last_reconnect_unix_ms: Option<u64>,
+    #[serde(default)]
+    pub last_start_failure: Option<String>,
+    #[serde(default)]
+    pub last_disconnect_reason: Option<String>,
+}
+
+fn default_configured_protocol() -> String {
+    "auto".to_owned()
 }
 
 impl CloudflareConnectionStatus {

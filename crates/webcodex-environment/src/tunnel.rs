@@ -28,6 +28,54 @@ pub enum TunnelHostMode {
     Embedded,
 }
 
+/// Named Tunnel transport. Absent saved values stay `auto`, which omits
+/// `--protocol` and preserves cloudflared's default selection. Quick Tunnel
+/// ignores this value and always launches with HTTP/2.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudflareTransportProtocol {
+    #[default]
+    Auto,
+    Quic,
+    Http2,
+}
+
+impl CloudflareTransportProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Quic => "quic",
+            Self::Http2 => "http2",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "quic" => Some(Self::Quic),
+            "http2" => Some(Self::Http2),
+            _ => None,
+        }
+    }
+
+    pub fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+
+    /// Argument for cloudflared `--protocol`. `auto` omits the flag.
+    pub fn cloudflared_flag(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Quic => Some("quic"),
+            Self::Http2 => Some("http2"),
+        }
+    }
+}
+
+fn protocol_is_auto(protocol: &CloudflareTransportProtocol) -> bool {
+    protocol.is_auto()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -60,6 +108,9 @@ pub struct TunnelRecord {
     pub runtime_revision: u64,
     pub installed: bool,
     pub started: bool,
+    /// Named Tunnel edge transport. Older catalogs omit it and keep `auto`.
+    #[serde(default, skip_serializing_if = "protocol_is_auto")]
+    pub transport_protocol: CloudflareTransportProtocol,
 }
 impl TunnelRecord {
     pub fn display_name(&self) -> &str {
@@ -108,6 +159,9 @@ pub struct TunnelProfileSnapshot {
     pub revision: u64,
     pub installed: bool,
     pub started: bool,
+    /// Present for Cloudflare Named profiles. `auto` is omitted from older peers.
+    #[serde(default, skip_serializing_if = "protocol_is_auto")]
+    pub transport_protocol: CloudflareTransportProtocol,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -419,6 +473,7 @@ fn snapshot(record: &TunnelRecord, binding: &TunnelProfileBinding) -> TunnelProf
         revision: record.revision.max(1),
         installed: record.installed,
         started: record.started,
+        transport_protocol: record.transport_protocol,
     }
 }
 
@@ -1041,6 +1096,7 @@ pub(crate) fn import_embedded_tunnel_profile_under_lock(
             runtime_revision: 1,
             installed: false,
             started: false,
+            transport_protocol: CloudflareTransportProtocol::Auto,
         });
     }
     validate_catalog(&profiles)?;
@@ -1401,6 +1457,7 @@ impl NativeEnvironment {
                 runtime_revision: 1,
                 installed: false,
                 started: false,
+                transport_protocol: CloudflareTransportProtocol::Auto,
             });
             profiles.len() - 1
         };
@@ -2372,6 +2429,7 @@ mod tests {
             runtime_revision: revision,
             installed: false,
             started: false,
+            transport_protocol: CloudflareTransportProtocol::Auto,
         }
     }
 
@@ -2559,6 +2617,7 @@ mod tests {
                 runtime_revision: 1,
                 installed: false,
                 started: false,
+                transport_protocol: CloudflareTransportProtocol::Auto,
             }],
             TunnelBindingMutation::Create,
             Some(&fresh),

@@ -26,6 +26,7 @@ fn record(id: &str, provider: TunnelProvider, autostart: bool) -> TunnelRecord {
         runtime_revision: 2,
         installed: false,
         started: false,
+        transport_protocol: CloudflareTransportProtocol::Auto,
     }
 }
 fn named(origin: &str, id: &str) -> TunnelProvider {
@@ -358,6 +359,7 @@ fn name_edits_preserve_applied_runtime_revision_and_origin_or_token_edits_advanc
         provider: saved.provider.clone(),
         token: None,
         ingress_port: None,
+        transport_protocol: None,
     };
     let (renamed, runtime_changed) =
         updated_record(Some(&saved), &request, "New name".into(), false).unwrap();
@@ -411,6 +413,7 @@ async fn stale_cloudflare_writer_cannot_rotate_credentials_or_change_saved_profi
         provider: named("https://new.example.com", "id-one"),
         token: Some(&token),
         ingress_port: None,
+        transport_protocol: None,
     };
     let error = NativeEnvironment::new()
         .unwrap()
@@ -508,6 +511,7 @@ fn recreated_cloudflare_profile_gets_a_fresh_incarnation_and_edits_retain_it() {
         provider: TunnelProvider::CloudflareQuick,
         token: None,
         ingress_port: None,
+        transport_protocol: None,
     };
     let (original, _) = updated_record(None, &request, "Quick".into(), false).unwrap();
     let (recreated, _) = updated_record(None, &request, "Quick".into(), false).unwrap();
@@ -577,6 +581,7 @@ fn retired_profile_revision_prevents_an_old_editor_from_targeting_recreation() {
         provider: TunnelProvider::CloudflareQuick,
         token: None,
         ingress_port: None,
+        transport_protocol: None,
     };
     let (mut original, _) = updated_record(None, &request, "Quick".into(), false).unwrap();
     original.revision = 7;
@@ -806,6 +811,7 @@ async fn retirement_intent_fences_live_catalog_before_withdrawal_and_rejects_rep
         provider: saved.provider.clone(),
         token: None,
         ingress_port: None,
+        transport_protocol: None,
     };
     assert_eq!(
         backend
@@ -945,6 +951,7 @@ async fn withdrawn_profile_cleanup_retains_exact_recovery_and_resumes_after_loca
         provider: saved.provider.clone(),
         token: Some(&replacement_token),
         ingress_port: None,
+        transport_protocol: None,
     };
     assert_eq!(
         backend
@@ -1017,4 +1024,91 @@ fn pending_retirement_record_remains_private_and_bounded() {
             .unwrap()
             .is_some()
     );
+}
+
+#[test]
+fn named_protocol_defaults_to_auto_and_explicit_http2_survives_reload() {
+    let legacy = r#"{"profile_id":"named","provider":{"kind":"cloudflare_named","public_origin":"https://mcp.example.com","tunnel_id":"id-one"},"name":"named","installed":false,"started":false}"#;
+    let old: TunnelRecord = serde_json::from_str(legacy).unwrap();
+    assert!(old.transport_protocol.is_auto());
+    let saved = record("named", named("https://mcp.example.com", "id-one"), true);
+    let request = CloudflareTunnelProfileRequest {
+        expected_target: None,
+        oauth_dynamic_registration_enabled: None,
+        profile_id: "named",
+        name: Some("named"),
+        host_mode: TunnelHostMode::Embedded,
+        autostart: true,
+        expected_revision: Some(3),
+        provider: saved.provider.clone(),
+        token: None,
+        ingress_port: None,
+        transport_protocol: Some(CloudflareTransportProtocol::Http2),
+    };
+    let (updated, changed) = updated_record(Some(&saved), &request, "named".into(), false).unwrap();
+    assert!(changed);
+    assert_eq!(
+        updated.transport_protocol,
+        CloudflareTransportProtocol::Http2
+    );
+    let encoded = serde_json::to_string(&updated).unwrap();
+    assert!(encoded.contains("\"transport_protocol\":\"http2\""));
+    assert!(!encoded.contains("private-cloudflare-token"));
+    let retained = CloudflareTunnelProfileRequest {
+        transport_protocol: None,
+        ..request
+    };
+    let (kept, changed) = updated_record(Some(&updated), &retained, "named".into(), false).unwrap();
+    assert!(!changed);
+    assert_eq!(kept.transport_protocol, CloudflareTransportProtocol::Http2);
+    let quick = CloudflareTunnelProfileRequest {
+        profile_id: "quick",
+        provider: TunnelProvider::CloudflareQuick,
+        transport_protocol: Some(CloudflareTransportProtocol::Quic),
+        expected_revision: None,
+        ..retained
+    };
+    assert_eq!(
+        updated_record(None, &quick, "quick".into(), false)
+            .unwrap_err()
+            .code,
+        "cloudflare_protocol"
+    );
+
+    let (_temp, store) = fixture();
+    save_environment(&store);
+    store
+        .write_json(
+            "server/cloudflare-ingress.json",
+            &IngressConfiguration { port: 45678 },
+        )
+        .unwrap();
+    let mut named_profile = record("named", named("https://mcp.example.com", "id-one"), true);
+    named_profile.transport_protocol = CloudflareTransportProtocol::Http2;
+    bind(&store, &named_profile, Some("private-cloudflare-token"));
+    store.write_json("tunnel.json", &[named_profile]).unwrap();
+    let reloaded = tunnel_profiles(&store).unwrap();
+    assert_eq!(
+        reloaded[0].transport_protocol,
+        CloudflareTransportProtocol::Http2
+    );
+    let path = materialize_cloudflare_tunnel_profiles(&store)
+        .unwrap()
+        .remove(0);
+    let runtime = load_cloudflare_tunnel_materialization(&path).unwrap();
+    assert_eq!(
+        runtime.transport_protocol,
+        CloudflareTransportProtocol::Http2
+    );
+    let projection = serde_json::to_string(&snapshot(&store, &reloaded[0]).unwrap()).unwrap();
+    assert!(projection.contains("http2"));
+    assert!(!projection.contains("private-cloudflare-token"));
+    let mut value: serde_json::Value =
+        serde_json::from_str(read_secret(&path).unwrap().expose()).unwrap();
+    value.as_object_mut().unwrap().remove("transport_protocol");
+    atomic_private_write(&path, &serde_json::to_vec(&value).unwrap()).unwrap();
+    assert!(load_cloudflare_tunnel_materialization(&path)
+        .unwrap()
+        .transport_protocol
+        .is_auto());
 }

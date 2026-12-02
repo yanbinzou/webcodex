@@ -63,6 +63,30 @@ function OAuthHandoff({ profile, status, onClose }: { profile: TunnelConnection;
   </WorkspaceDialog>;
 }
 
+function safeDiagnostic(value?: string | null): string | null {
+  if (!value) return null;
+  if (/bearer\s|authorization:|cookie:|set-cookie:|token=|eyJ/i.test(value)) return null;
+  return value.slice(0, 160);
+}
+
+function CloudflareDiagnostics({ status }: { status: CloudflareConnectionStatus }) {
+  const c = useConnectionsTools();
+  const configured = status.configured_protocol ?? "auto";
+  const active = status.active_protocol ?? configured;
+  const label = status.protocol_fallback && active !== configured ? `${active} (${configured})` : active;
+  const start = safeDiagnostic(status.last_start_failure);
+  const disconnect = safeDiagnostic(status.last_disconnect_reason);
+  const reconnect = typeof status.last_reconnect_unix_ms === "number" ? new Date(status.last_reconnect_unix_ms).toLocaleString() : null;
+  return <div className="cloudflare-diagnostics">
+    <p>{c("diagProtocol")}: <code>{label}</code></p>
+    <p>{c("diagEdges")}: <code>{status.edge_connections ?? 0}</code></p>
+    <p>{c("diagReconnects")}: <code>{status.reconnect_count ?? 0}</code></p>
+    {reconnect && <p>{c("diagLastReconnect")}: <time dateTime={new Date(status.last_reconnect_unix_ms ?? 0).toISOString()}>{reconnect}</time></p>}
+    {start && <p>{c("diagStartFailure")}: <code>{start}</code></p>}
+    {disconnect && <p>{c("diagDisconnect")}: <code>{disconnect}</code></p>}
+  </div>;
+}
+
 interface CardProps {
   profile: TunnelConnection;
   canStart: boolean;
@@ -202,6 +226,7 @@ function CloudflareProfile({ profile, canStart, busy, onEdit, onDelete, onRepair
         </details>
       </>}
       {safeReason && <p className="field-help">{c("technicalReason")}: <code>{safeReason}</code></p>}
+      {!quick && status && <CloudflareDiagnostics status={status} />}
       <div className="connection-actions">
         <button type="button" className="secondary-button" disabled={disabled} onClick={onEdit}>{p("edit")}</button>
         <button type="button" className="text-button" disabled={disabled} onClick={onDelete}>{c("delete")}</button>

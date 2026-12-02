@@ -33,6 +33,7 @@ fn create(name: &str, tunnel_id: &str, key: &str) -> TunnelProfileRequest {
         autostart: true,
         host_mode: webcodex_environment::TunnelHostMode::Standalone,
         expected_revision: None,
+        transport_protocol: None,
     }
 }
 fn edit(
@@ -53,6 +54,7 @@ fn edit(
         autostart: true,
         host_mode: webcodex_environment::TunnelHostMode::Standalone,
         expected_revision: None,
+        transport_protocol: None,
     }
 }
 fn command_key(store: &TunnelConfig, id: TunnelProfileId) -> String {
@@ -464,6 +466,7 @@ fn write_environment_profile_fixture(
             runtime_revision: 1,
             installed: false,
             started: false,
+            transport_protocol: webcodex_environment::CloudflareTransportProtocol::Auto,
         })
         .collect::<Vec<_>>();
     private_write(
@@ -526,6 +529,7 @@ fn persistent_environment_reconciles_exact_legacy_claims_and_fails_closed_on_con
                 autostart: true,
                 host_mode: webcodex_environment::TunnelHostMode::Standalone,
                 expected_revision: None,
+                transport_protocol: None,
             },
         )
         .unwrap();
