@@ -74,6 +74,12 @@ published, source-verified build and review.
 A normal WebCodex/CLI build cannot accept a local-preview manifest. The
 feature-built candidate CLI requires an explicit --local-preview option on
 package-upgrade-preflight, package-upgrade-prepare and package-upgrade-verify.
+On a machine that already has an Environment, the same Preview installer keeps
+that candidate CLI for upgrade-preflight, upgrade-prepare and installer-verify,
+so the installed release CLI is not asked to accept the unsigned manifest. Those
+Environment commands still stop the owned services before the files are replaced.
+upgrade-finish and upgrade-rollback do not take --local-preview, and a published
+installer still delegates the Environment transaction to the installed CLI.
 The local-only path preserves identity matching, complete component digests,
 ownership and running-process checks, backup receipts, installed-hash
 verification, and rollback. Finish/rollback recover the original journal

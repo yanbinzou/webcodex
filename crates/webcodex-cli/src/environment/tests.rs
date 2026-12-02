@@ -87,7 +87,8 @@ fn business_choices_and_resume_are_unambiguous() {
 fn offline_preview_option_requires_the_feature_and_exact_package_commands() {
     for command in [
         "configure",
-        "upgrade-prepare",
+        "upgrade-finish",
+        "upgrade-rollback",
         "installer-classify",
         "package-upgrade-finish",
         "package-upgrade-rollback",
@@ -99,6 +100,9 @@ fn offline_preview_option_requires_the_feature_and_exact_package_commands() {
         "package-upgrade-preflight",
         "package-upgrade-prepare",
         "package-upgrade-verify",
+        "upgrade-preflight",
+        "upgrade-prepare",
+        "installer-verify",
     ] {
         let args = [
             command,
@@ -116,7 +120,24 @@ fn offline_preview_option_requires_the_feature_and_exact_package_commands() {
         let mut mixed = args.to_vec();
         mixed.push("--development-build");
         assert!(input(&mixed).is_err());
+        let mut guarded = args.to_vec();
+        guarded.extend([
+            "--upgrade-target-file",
+            "target.json",
+            "--environment-dir",
+            "/env",
+        ]);
+        assert!(input(&guarded).is_err(), "{command}");
     }
+    assert!(input(&[
+        "upgrade-prepare",
+        "--local-preview",
+        "--candidate-dir",
+        "/candidate",
+        "--upgrade-receipt",
+        "/receipt.json",
+    ])
+    .is_err());
 }
 
 #[test]

@@ -235,6 +235,9 @@ class WindowsUnifiedNsisTests(unittest.TestCase):
             self.assertIn("-EncodedCommand", section)
             self.assertIn("manifest-bound SHA-256 check", section)
             self.assertIn('"$WebCodexTrustedCLI" environment installer-verify-same', section)
+            self.assertNotIn("--local-preview", script)
+            self.assertIn("StrCpy $WebCodexInstallDir $WebCodexInstallDir -1 1", function_bodies)
+            self.assertIn("/D=$WebCodexInstallDir", section)
             self.assertFalse(any(line.strip().startswith("File ") for line in function_bodies.splitlines()))
             depth = 0
             for line in script.splitlines():
@@ -319,13 +322,44 @@ class WindowsUnifiedNsisTests(unittest.TestCase):
                 source = bootstrap.render(root, inner, Path(temp) / "preview.exe", "win32-x64", local_preview=True)
                 self.assertIn("LOCAL PREVIEW - NOT PUBLISHED", source)
                 self.assertIn("UNSIGNED LOCAL PREVIEW", source)
+                self.assertNotIn(
+                    'StrCpy $WebCodexTrustedCLI "$WebCodexInstallDir\\webcodex-runtime\\webcodex.exe"',
+                    source,
+                )
+                self.assertIn("StrCpy $WebCodexInstallDir $WebCodexInstallDir -1 1", source)
+                self.assertIn("/D=$WebCodexInstallDir", source)
                 for step in ("preflight", "prepare", "verify"):
                     self.assertIn(f"package-upgrade-{step}", source)
-                self.assertEqual(source.count(' --local-preview --json'), 3)
+                self.assertEqual(source.count(' --local-preview --json'), 3 + 6)
                 for step in ("finish", "rollback"):
                     self.assertIn(f"package-upgrade-{step}", source)
                 self.assertNotIn("package-upgrade-finish --local-preview", source)
                 self.assertNotIn("package-upgrade-rollback --local-preview", source)
+                for command in ("upgrade-preflight", "upgrade-prepare", "installer-verify"):
+                    flagged = [
+                        line
+                        for line in source.splitlines()
+                        if f"environment {command} " in line and "--local-preview" in line
+                    ]
+                    self.assertGreaterEqual(len(flagged), 2, command)
+                    self.assertTrue(all("--upgrade-target-file" not in line for line in flagged))
+                guarded = [
+                    line
+                    for line in source.splitlines()
+                    if "environment installer-verify " in line and "--upgrade-target-file" in line
+                ]
+                self.assertEqual(guarded, [
+                    '        ExecWait \'"$WebCodexTrustedCLI" environment installer-verify --candidate-dir "$WebCodexCandidate" --expected-runtime-dir "$WebCodexInstallDir\\webcodex-runtime" --environment-dir "$WebCodexEnvironmentDir" --upgrade-target-file "$WebCodexUpgradeTargetFile" --operation-id "$WebCodexBoundOperation" --json\' $0'
+                ])
+                for command in (
+                    "upgrade-finish",
+                    "upgrade-rollback",
+                    "installer-classify",
+                    "installer-verify-same",
+                ):
+                    for line in source.splitlines():
+                        if f"environment {command} " in line:
+                            self.assertNotIn("--local-preview", line, command)
                 manifest["source_workflow_ref"] = "webcodex/local-preview/pretend"
                 broken = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
                 manifest_path.write_bytes(broken)

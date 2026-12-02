@@ -500,6 +500,107 @@ fn backup_corruption_blocks_restoration_without_overwriting_installed_files() {
     }
 }
 
+#[test]
+fn windows_verbatim_prefix_matches_only_the_same_literal_absolute_path() {
+    let plain = Path::new(r"D:\WebCodex Desktop\webcodex-runtime\webcodex.exe");
+    let verbatim = Path::new(r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex.exe");
+    assert!(windows_install_paths_equivalent(plain, verbatim));
+    assert!(windows_install_paths_equivalent(verbatim, plain));
+    assert!(windows_install_paths_equivalent(verbatim, verbatim));
+    let server = Path::new(r"D:\WebCodex Desktop\webcodex-runtime\webcodex-server.exe");
+    let runner = Path::new(r"D:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe");
+    let mut recorded = BTreeMap::from([
+        ("webcodex".into(), verbatim.to_path_buf()),
+        (
+            "webcodex-server".into(),
+            PathBuf::from(r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex-server.exe"),
+        ),
+        (
+            "webcodex-runner".into(),
+            PathBuf::from(r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe"),
+        ),
+    ]);
+    let installed = BTreeMap::from([
+        ("webcodex".into(), plain.to_path_buf()),
+        ("webcodex-server".into(), server.to_path_buf()),
+        ("webcodex-runner".into(), runner.to_path_buf()),
+    ]);
+    assert!(path_maps_equivalent(&recorded, &installed));
+    assert!(windows_install_paths_equivalent(
+        Path::new(r"\\?\D:\WebCodex Desktop\webcodex-runtime"),
+        Path::new(r"D:\WebCodex Desktop\webcodex-runtime"),
+    ));
+    recorded.insert(
+        "webcodex-runner".into(),
+        PathBuf::from(r"\\?\E:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe"),
+    );
+    assert!(!path_maps_equivalent(&recorded, &installed));
+    for other in [
+        r"\\?\D:\WebCodex Desktop\webcodex-runtime\..\webcodex-runtime\webcodex.exe",
+        r"\\.\D:\WebCodex Desktop\webcodex-runtime\webcodex.exe",
+        r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex.exe ",
+        r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex.exe:stream",
+        r"D:\WebCodex Desktop\webcodex-runtime\other.exe",
+    ] {
+        assert!(
+            !windows_install_paths_equivalent(plain, Path::new(other)),
+            "{other}"
+        );
+    }
+    assert!(windows_install_paths_equivalent(
+        Path::new(r"\\server\share\webcodex-runtime\webcodex.exe"),
+        Path::new(r"\\?\UNC\server\share\webcodex-runtime\webcodex.exe"),
+    ));
+    assert!(!windows_install_paths_equivalent(
+        plain,
+        Path::new(r"\\?\UNC\server\share\webcodex-runtime\webcodex.exe"),
+    ));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn classify_accepts_canonical_verbatim_environment_binaries() {
+    let f = Fixture::new(InstallationKind::Legacy);
+    let files = targets(&f.runtime).unwrap();
+    let verbatim =
+        |path: &std::path::Path| std::path::PathBuf::from(format!(r"\\?\{}", path.display()));
+    let record = EnvironmentRecord {
+        schema_version: 1,
+        environment_id: "verbatim-environment".into(),
+        request: SetupRequest {
+            runner_display_name: None,
+            service_scope: crate::service::ServiceScope::User,
+            mode: EnvironmentMode::Join,
+            server_url: "https://fixture.invalid".into(),
+            project: None,
+            runner: Some(true),
+            account: current_account().unwrap(),
+            binaries: RuntimeBinaries {
+                cli: verbatim(&files["webcodex"]),
+                server: verbatim(&files["webcodex-server"]),
+                runner: verbatim(&files["webcodex-runner"]),
+            },
+        },
+        username: None,
+        runner_client_id: Some("original-runner".into()),
+        projects: Vec::new(),
+        configured: true,
+    };
+    f.store.save_environment(&record).unwrap();
+    assert_eq!(
+        classify_inner(&f.store, &f.runtime).await.unwrap(),
+        InstallationKind::Environment
+    );
+    let mut moved = record;
+    moved.request.binaries.runner = verbatim(&f.runtime.join("other.exe"));
+    moved.environment_id = "moved-runtime".into();
+    f.store.save_environment(&moved).unwrap();
+    assert_eq!(
+        classify_inner(&f.store, &f.runtime).await.unwrap_err().code,
+        "installer_owner"
+    );
+}
+
 #[tokio::test]
 async fn environment_owner_path_is_preserved_and_package_coordinator_cannot_adopt_it() {
     let f = Fixture::new(InstallationKind::Legacy);

@@ -209,12 +209,18 @@ fn parse(args: &[String]) -> Result<Input, String> {
         && (!cfg!(all(windows, feature = "local-preview-installer"))
             || !matches!(
                 input.command.as_str(),
-                "package-upgrade-preflight" | "package-upgrade-prepare" | "package-upgrade-verify"
+                "package-upgrade-preflight"
+                    | "package-upgrade-prepare"
+                    | "package-upgrade-verify"
+                    | "upgrade-preflight"
+                    | "upgrade-prepare"
+                    | "installer-verify"
             )
             || input.development_build
-            || input.upgrade_target_file.is_some())
+            || input.upgrade_target_file.is_some()
+            || input.upgrade_receipt.is_some())
     {
-        return Err("--local-preview is restricted to the feature-built Windows package preflight/prepare/verify commands".into());
+        return Err("--local-preview is restricted to the feature-built Windows package or Environment preflight, prepare, and verify commands".into());
     }
     if input.installer_file.is_some() && input.command != "installer-apply" {
         return Err("--installer-file applies only to verified unified installer handoff".into());
@@ -559,7 +565,11 @@ async fn run_inner(args: &[String]) -> Result<String, String> {
                 .as_ref()
                 .map(|path| absolute(path))
                 .unwrap_or_else(|| default_environment_dir().map_err(|error| error.to_string()))?;
-            verify_prepared_installation(&root.join("upgrade-prepared.json"), &candidate).await
+            if input.local_preview {
+                verify_prepared_local_preview(&root.join("upgrade-prepared.json"), &candidate).await
+            } else {
+                verify_prepared_installation(&root.join("upgrade-prepared.json"), &candidate).await
+            }
         }
         .map_err(|error| error.to_string())?;
         if let Some(target) = &guarded_target {
@@ -688,21 +698,41 @@ async fn run_inner(args: &[String]) -> Result<String, String> {
                 }
                 return Ok(receipt.operation_id);
             }
-            let result = match (input.command.as_str(), input.development_build) {
-                ("upgrade-preflight", false) => {
+            let result = match (
+                input.command.as_str(),
+                input.development_build,
+                input.local_preview,
+            ) {
+                ("upgrade-preflight", false, false) => {
                     core.backend.upgrade_preflight(&store, &candidate).await
                 }
-                ("upgrade-preflight", true) => {
+                ("upgrade-preflight", true, false) => {
                     core.backend
                         .upgrade_preflight_development(&store, &candidate)
                         .await
                 }
-                (_, false) => core.backend.upgrade_prepare(&store, &candidate).await,
-                (_, true) => {
+                ("upgrade-preflight", false, true) => {
+                    core.backend
+                        .upgrade_preflight_local_preview(&store, &candidate)
+                        .await
+                }
+                ("upgrade-prepare", false, false) => {
+                    core.backend.upgrade_prepare(&store, &candidate).await
+                }
+                ("upgrade-prepare", true, false) => {
                     core.backend
                         .upgrade_prepare_development(&store, &candidate)
                         .await
                 }
+                ("upgrade-prepare", false, true) => {
+                    core.backend
+                        .upgrade_prepare_local_preview(&store, &candidate)
+                        .await
+                }
+                _ => return Err(
+                    "Choose either published verification, --development-build, or --local-preview"
+                        .into(),
+                ),
             };
             match result {
                 Ok(result) if result.ready => serde_json::to_string_pretty(&result)

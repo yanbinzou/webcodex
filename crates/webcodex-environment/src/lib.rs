@@ -78,9 +78,9 @@ pub use installer_unix::{finish_authorized_installation, run_installer_upgrade_c
 pub use layout::installed_desktop_runtime_directory;
 pub use upgrade::windows_package;
 pub use upgrade::{
-    ensure_upgrade_idle_under_lock, verify_prepared_installation, verify_same_installed_package,
-    verify_upgrade_candidate, CandidateArtifact, CandidateDesktop, PreparedInstallationReceipt,
-    UpgradeCandidate, UpgradePreflight,
+    ensure_upgrade_idle_under_lock, verify_prepared_installation, verify_prepared_local_preview,
+    verify_same_installed_package, verify_upgrade_candidate, CandidateArtifact, CandidateDesktop,
+    PreparedInstallationReceipt, UpgradeCandidate, UpgradePreflight,
 };
 
 pub use tunnel::{
