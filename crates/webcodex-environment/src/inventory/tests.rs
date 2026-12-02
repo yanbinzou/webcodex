@@ -289,6 +289,7 @@ fn secret_like_path_values_are_suppressed_and_profile_inventory_is_bounded() {
             runtime_revision: 1,
             installed: true,
             started: false,
+            transport_protocol: crate::CloudflareTransportProtocol::Auto,
         })
         .collect();
     private_file(

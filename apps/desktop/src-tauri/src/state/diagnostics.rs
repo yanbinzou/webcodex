@@ -300,6 +300,10 @@ impl AppState {
                 drop(slot);
                 return crate::platform::opener::url(crate::platform::opener::GEMINI_APPS);
             }
+            ResourceKind::ClaudeAi => {
+                drop(slot);
+                return crate::platform::opener::url(crate::platform::opener::CLAUDE_CONNECTORS);
+            }
             ResourceKind::Github => {
                 drop(slot);
                 return crate::platform::opener::url("https://github.com/yyjeqhc/webcodex");

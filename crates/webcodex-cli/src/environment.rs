@@ -7,7 +7,7 @@ mod cloudflare;
 mod commands;
 mod update;
 
-const USAGE: &str = "webcodex environment <COMMAND>\n\nconfigure [--create | --join URL] [--runner] [--runner-name NAME] [--project PATH | --no-project]\n          [--scope user|system]\n          [--code-stdin | --token-file PATH] [--new-pairing-code]\nresume    [--code-stdin] [--new-pairing-code] [--token-file PATH]\ninvite\nadd-project PATH [--code-stdin] [--new-pairing-code]\nremove-project PROJECT_ID\nstatus|doctor\npaths|backup-manifest (read-only metadata; no files or restore)\nstart|stop|restart <server|runner|tunnel> [--profile PROFILE]\nrepair-credential runner\nrepair-user-credential [--token-file PATH]\nuninstall-service <server|runner|tunnel> [--profile PROFILE]\nconfigure-tunnel [PROFILE] [--provider openai|cloudflare_named|cloudflare_quick]\n                 [--host embedded|standalone] [--name NAME] [--autostart true|false]\n                 [--expected-revision N] [--credentials-file PATH | --token-file PATH]\n                 [--public-origin HTTPS_ORIGIN --tunnel-id ID] [--ingress-port PORT] [--oauth-dcr true|false]\nprepare-cloudflared --json (prepare and verify the component for the current user)\ncloudflare-status|cloudflare-start|cloudflare-stop PROFILE\ncloudflare-oauth PROFILE --redirect-uri URL [--scopes JSON_ARRAY] [--replace]\ntunnel-status [PROFILE]\ntunnel-diagnose PROFILE --environment-dir PATH (read-only, including catalog-only configurations)\nrecover-tunnel PROFILE --environment-dir PATH [--apply --accept-uncertain-effects\n               --expected-environment-id ID --expected-revision N --expected-run-id ID]\ntunnel-host PROFILE --host embedded|standalone\nremove-tunnel [PROFILE] [--expected-revision N]\nupdate status|check|download|apply|resume|rollback (use update --help)\nupgrade-preflight|upgrade-prepare --candidate-dir PATH [--development-build]\nupgrade-finish|upgrade-rollback\ninstaller-authorize --upgrade-receipt PATH --candidate-dir PATH\ninstaller-apply --upgrade-receipt PATH --candidate-dir PATH --installer-file PATH --installer-target TARGET (OS authorization required)\ninstaller-verify --candidate-dir PATH [--installer-target TARGET]\ninstaller-verify-same --candidate-dir PATH --expected-runtime-dir PATH [--installer-target TARGET]\ninstaller-classify --expected-runtime-dir PATH (Windows)\npackage-upgrade-preflight|package-upgrade-prepare|package-upgrade-verify --candidate-dir PATH --expected-runtime-dir PATH (Windows)\npackage-upgrade-finish|package-upgrade-rollback --expected-runtime-dir PATH (Windows)\ninstaller-finish|installer-cancel\n\nPublic environment commands accept --json and --environment-dir PATH.\nInstaller finalization uses only the fixed owner authorization.\nAdvanced: --bin-dir PATH (configure only).\n--runner enables local work without requiring an initial project.\nNew environments default to user services; saved environments retain their manager.\nUser scope: Linux systemd user manager (linger-dependent), macOS login LaunchAgent, Windows signed-in user task.\nSystem scope: boot services with explicit OS authorization; no automatic fallback.\nSame-machine creation issues separate local credentials automatically, without pairing input.\nViewer-only uses a user credential; pairing codes are only for Runner machines.\nOpenAI credentials use hidden input or protected JSON with tunnel_id and api_key.\nNamed Cloudflare uses protected JSON with tunnel_id, public_origin and token, or --token-file plus identity/origin options. Quick Tunnel takes no credentials or saved origin.\nNew Cloudflare profiles default to embedded Server ownership; OpenAI retains its standalone default.\nExisting Cloudflare edits require --expected-revision. Separate Cloudflare services must be selected for startup before installation; stop and uninstall before deselecting them.\nCloudflare OAuth configuration returns a newly issued client secret once; repeat configuration retains the existing secret. Use --replace explicitly to recover a lost secret or change the callback; replacement revokes the previous client authorization.\nRuntime Join: configure --join URL --runner --no-project (hidden terminal pairing input, or --code-stdin).\nJoining starts only this machine’s Runner; it never creates or starts the central Server.\n";
+const USAGE: &str = "webcodex environment <COMMAND>\n\nconfigure [--create | --join URL] [--runner] [--runner-name NAME] [--project PATH | --no-project]\n          [--scope user|system]\n          [--code-stdin | --token-file PATH] [--new-pairing-code]\nresume    [--code-stdin] [--new-pairing-code] [--token-file PATH]\ninvite\nadd-project PATH [--code-stdin] [--new-pairing-code]\nremove-project PROJECT_ID\nstatus|doctor\npaths|backup-manifest (read-only metadata; no files or restore)\nstart|stop|restart <server|runner|tunnel> [--profile PROFILE]\nrepair-credential runner\nrepair-user-credential [--token-file PATH]\nuninstall-service <server|runner|tunnel> [--profile PROFILE]\nconfigure-tunnel [PROFILE] [--provider openai|cloudflare_named|cloudflare_quick]\n                 [--host embedded|standalone] [--name NAME] [--autostart true|false]\n                 [--expected-revision N] [--credentials-file PATH | --token-file PATH]\n                 [--public-origin HTTPS_ORIGIN --tunnel-id ID] [--ingress-port PORT] [--oauth-dcr true|false]\n                 [--protocol auto|quic|http2]\nprepare-cloudflared --json (prepare and verify the component for the current user)\ncloudflare-status|cloudflare-start|cloudflare-stop PROFILE\ncloudflare-oauth PROFILE --redirect-uri URL [--scopes JSON_ARRAY] [--replace]\ntunnel-status [PROFILE]\ntunnel-diagnose PROFILE --environment-dir PATH (read-only, including catalog-only configurations)\nrecover-tunnel PROFILE --environment-dir PATH [--apply --accept-uncertain-effects\n               --expected-environment-id ID --expected-revision N --expected-run-id ID]\ntunnel-host PROFILE --host embedded|standalone\nremove-tunnel [PROFILE] [--expected-revision N]\nupdate status|check|download|apply|resume|rollback (use update --help)\nupgrade-preflight|upgrade-prepare --candidate-dir PATH [--development-build]\nupgrade-finish|upgrade-rollback\ninstaller-authorize --upgrade-receipt PATH --candidate-dir PATH\ninstaller-apply --upgrade-receipt PATH --candidate-dir PATH --installer-file PATH --installer-target TARGET (OS authorization required)\ninstaller-verify --candidate-dir PATH [--installer-target TARGET]\ninstaller-verify-same --candidate-dir PATH --expected-runtime-dir PATH [--installer-target TARGET]\ninstaller-classify --expected-runtime-dir PATH (Windows)\npackage-upgrade-preflight|package-upgrade-prepare|package-upgrade-verify --candidate-dir PATH --expected-runtime-dir PATH (Windows)\npackage-upgrade-finish|package-upgrade-rollback --expected-runtime-dir PATH (Windows)\ninstaller-finish|installer-cancel\n\nPublic environment commands accept --json and --environment-dir PATH.\nInstaller finalization uses only the fixed owner authorization.\nAdvanced: --bin-dir PATH (configure only).\n--runner enables local work without requiring an initial project.\nNew environments default to user services; saved environments retain their manager.\nUser scope: Linux systemd user manager (linger-dependent), macOS login LaunchAgent, Windows signed-in user task.\nSystem scope: boot services with explicit OS authorization; no automatic fallback.\nSame-machine creation issues separate local credentials automatically, without pairing input.\nViewer-only uses a user credential; pairing codes are only for Runner machines.\nOpenAI credentials use hidden input or protected JSON with tunnel_id and api_key.\nNamed Cloudflare uses protected JSON with tunnel_id, public_origin and token, or --token-file plus identity/origin options. Quick Tunnel takes no credentials or saved origin.\nNew Cloudflare profiles default to embedded Server ownership; OpenAI retains its standalone default.\nExisting Cloudflare edits require --expected-revision. Separate Cloudflare services must be selected for startup before installation; stop and uninstall before deselecting them.\nCloudflare OAuth configuration returns a newly issued client secret once; repeat configuration retains the existing secret. Use --replace explicitly to recover a lost secret or change the callback; replacement revokes the previous client authorization.\nRuntime Join: configure --join URL --runner --no-project (hidden terminal pairing input, or --code-stdin).\nJoining starts only this machine’s Runner; it never creates or starts the central Server.\n";
 #[derive(Default)]
 struct Input {
     command: String,
@@ -43,6 +43,7 @@ struct Input {
     expected_environment_id: Option<String>,
     ingress_port: Option<u16>,
     oauth_dynamic_registration_enabled: Option<bool>,
+    transport_protocol: Option<CloudflareTransportProtocol>,
     redirect_uri: Option<String>,
     scopes: Option<Vec<String>>,
     replace: bool,
@@ -102,6 +103,12 @@ fn parse(args: &[String]) -> Result<Input, String> {
                     value(&mut iter)?
                         .parse()
                         .map_err(|_| "--autostart must be true or false")?,
+                )
+            }
+            "--protocol" => {
+                input.transport_protocol = Some(
+                    CloudflareTransportProtocol::parse(&value(&mut iter)?)
+                        .ok_or("--protocol must be auto, quic, or http2")?,
                 )
             }
             "--oauth-dcr" => {
@@ -202,12 +209,18 @@ fn parse(args: &[String]) -> Result<Input, String> {
         && (!cfg!(all(windows, feature = "local-preview-installer"))
             || !matches!(
                 input.command.as_str(),
-                "package-upgrade-preflight" | "package-upgrade-prepare" | "package-upgrade-verify"
+                "package-upgrade-preflight"
+                    | "package-upgrade-prepare"
+                    | "package-upgrade-verify"
+                    | "upgrade-preflight"
+                    | "upgrade-prepare"
+                    | "installer-verify"
             )
             || input.development_build
-            || input.upgrade_target_file.is_some())
+            || input.upgrade_target_file.is_some()
+            || input.upgrade_receipt.is_some())
     {
-        return Err("--local-preview is restricted to the feature-built Windows package preflight/prepare/verify commands".into());
+        return Err("--local-preview is restricted to the feature-built Windows package or Environment preflight, prepare, and verify commands".into());
     }
     if input.installer_file.is_some() && input.command != "installer-apply" {
         return Err("--installer-file applies only to verified unified installer handoff".into());
@@ -552,7 +565,11 @@ async fn run_inner(args: &[String]) -> Result<String, String> {
                 .as_ref()
                 .map(|path| absolute(path))
                 .unwrap_or_else(|| default_environment_dir().map_err(|error| error.to_string()))?;
-            verify_prepared_installation(&root.join("upgrade-prepared.json"), &candidate).await
+            if input.local_preview {
+                verify_prepared_local_preview(&root.join("upgrade-prepared.json"), &candidate).await
+            } else {
+                verify_prepared_installation(&root.join("upgrade-prepared.json"), &candidate).await
+            }
         }
         .map_err(|error| error.to_string())?;
         if let Some(target) = &guarded_target {
@@ -681,21 +698,41 @@ async fn run_inner(args: &[String]) -> Result<String, String> {
                 }
                 return Ok(receipt.operation_id);
             }
-            let result = match (input.command.as_str(), input.development_build) {
-                ("upgrade-preflight", false) => {
+            let result = match (
+                input.command.as_str(),
+                input.development_build,
+                input.local_preview,
+            ) {
+                ("upgrade-preflight", false, false) => {
                     core.backend.upgrade_preflight(&store, &candidate).await
                 }
-                ("upgrade-preflight", true) => {
+                ("upgrade-preflight", true, false) => {
                     core.backend
                         .upgrade_preflight_development(&store, &candidate)
                         .await
                 }
-                (_, false) => core.backend.upgrade_prepare(&store, &candidate).await,
-                (_, true) => {
+                ("upgrade-preflight", false, true) => {
+                    core.backend
+                        .upgrade_preflight_local_preview(&store, &candidate)
+                        .await
+                }
+                ("upgrade-prepare", false, false) => {
+                    core.backend.upgrade_prepare(&store, &candidate).await
+                }
+                ("upgrade-prepare", true, false) => {
                     core.backend
                         .upgrade_prepare_development(&store, &candidate)
                         .await
                 }
+                ("upgrade-prepare", false, true) => {
+                    core.backend
+                        .upgrade_prepare_local_preview(&store, &candidate)
+                        .await
+                }
+                _ => return Err(
+                    "Choose either published verification, --development-build, or --local-preview"
+                        .into(),
+                ),
             };
             match result {
                 Ok(result) if result.ready => serde_json::to_string_pretty(&result)

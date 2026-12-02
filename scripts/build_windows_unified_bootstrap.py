@@ -28,6 +28,26 @@ def nsis_quote(path: Path) -> str:
     return f'"{value}"'
 
 
+def environment_upgrade_command(command: str, *, local_preview: bool) -> str:
+    """Attach Preview admission only to the Environment commands that read the manifest.
+
+    Finish and rollback run after the service stop and must not accept the flag.
+    Guarded handoff keeps its published operation binding.
+    """
+    if not local_preview or "--upgrade-target-file" in command:
+        return command
+    if any(
+        token in command
+        for token in (
+            " environment upgrade-preflight ",
+            " environment upgrade-prepare ",
+            " environment installer-verify ",
+        )
+    ):
+        return command.replace(" --json", " --local-preview --json", 1)
+    return command
+
+
 def candidate_hash_command(expected_sha256: str) -> str:
     # Keep the candidate path out of PowerShell source. Use .NET file/crypto APIs
     # directly instead of PowerShell provider cmdlets so exact-path hashing does
@@ -113,6 +133,10 @@ def render(candidate_dir: Path, inner_installer: Path, output: Path, platform: s
         '  ${If} $WebCodexInstallDir == ""',
         '    StrCpy $WebCodexInstallDir "$LOCALAPPDATA\\WebCodex Desktop"',
         '  ${Else}',
+        # Tauri stores a quoted InstallLocation when the directory contains spaces,
+        # for example `"D:\\WebCodex Desktop"`. StrCpy with length -1 and start 1
+        # drops the first and last characters, leaving the path passed to the CLI
+        # and to the inner installer `/D=` switch.
         '    StrCpy $0 $WebCodexInstallDir 1',
         '    ${If} $0 == \'"\'',
         '      StrCpy $WebCodexInstallDir $WebCodexInstallDir -1 1',
@@ -204,9 +228,20 @@ def render(candidate_dir: Path, inner_installer: Path, output: Path, platform: s
         '    Abort',
         '  ${EndIf}',
         '  ${If} $1 == \'{"kind":"environment"}\'',
-        '    ${If} $WebCodexUpgradeTargetFile == ""',
-        '    StrCpy $WebCodexTrustedCLI "$WebCodexInstallDir\\webcodex-runtime\\webcodex.exe"',
-        '    ${EndIf}',
+        # A published installer delegates the Environment transaction to the
+        # already installed CLI. An unsigned Preview cannot: that CLI was not
+        # built with local-preview-installer and rejects the manifest. The
+        # feature-built candidate CLI keeps the service-stop transaction and
+        # does not mark the result as published provenance.
+        *(
+            []
+            if local_preview
+            else [
+                '    ${If} $WebCodexUpgradeTargetFile == ""',
+                '    StrCpy $WebCodexTrustedCLI "$WebCodexInstallDir\\webcodex-runtime\\webcodex.exe"',
+                '    ${EndIf}',
+            ]
+        ),
         '  ${ElseIf} $1 == \'{"kind":"legacy"}\'',
         '    StrCpy $WebCodexPackageUpgrade 1',
         '  ${ElseIf} $1 == \'{"kind":"unconfigured"}\'',
@@ -232,9 +267,15 @@ def render(candidate_dir: Path, inner_installer: Path, output: Path, platform: s
         '    Call WebCodexPackagePreflight',
         '  ${Else}',
         '  ${If} $WebCodexEnvironmentDir == ""',
-        '    ExecWait \'"$WebCodexTrustedCLI" environment upgrade-preflight --candidate-dir "$WebCodexCandidate" --json\' $0',
+        environment_upgrade_command(
+            '    ExecWait \'"$WebCodexTrustedCLI" environment upgrade-preflight --candidate-dir "$WebCodexCandidate" --json\' $0',
+            local_preview=local_preview,
+        ),
         '  ${Else}',
-        '    ExecWait \'"$WebCodexTrustedCLI" environment upgrade-preflight --candidate-dir "$WebCodexCandidate" --environment-dir "$WebCodexEnvironmentDir" --json\' $0',
+        environment_upgrade_command(
+            '    ExecWait \'"$WebCodexTrustedCLI" environment upgrade-preflight --candidate-dir "$WebCodexCandidate" --environment-dir "$WebCodexEnvironmentDir" --json\' $0',
+            local_preview=local_preview,
+        ),
         '  ${EndIf}',
         '  ${EndIf}',
         '  ${If} $0 != 0',
@@ -267,9 +308,15 @@ def render(candidate_dir: Path, inner_installer: Path, output: Path, platform: s
         '    Call WebCodexPackagePrepare',
         '  ${Else}',
         '  ${If} $WebCodexEnvironmentDir == ""',
-        '    ExecWait \'"$WebCodexTrustedCLI" environment upgrade-prepare --candidate-dir "$WebCodexCandidate" --json\' $0',
+        environment_upgrade_command(
+            '    ExecWait \'"$WebCodexTrustedCLI" environment upgrade-prepare --candidate-dir "$WebCodexCandidate" --json\' $0',
+            local_preview=local_preview,
+        ),
         '  ${Else}',
-        '    ExecWait \'"$WebCodexTrustedCLI" environment upgrade-prepare --candidate-dir "$WebCodexCandidate" --environment-dir "$WebCodexEnvironmentDir" --json\' $0',
+        environment_upgrade_command(
+            '    ExecWait \'"$WebCodexTrustedCLI" environment upgrade-prepare --candidate-dir "$WebCodexCandidate" --environment-dir "$WebCodexEnvironmentDir" --json\' $0',
+            local_preview=local_preview,
+        ),
         '  ${EndIf}',
         '  ${EndIf}',
         '  ${EndIf}',
@@ -284,12 +331,21 @@ def render(candidate_dir: Path, inner_installer: Path, output: Path, platform: s
         '      Call WebCodexPackageVerify',
         '    ${Else}',
         '    ${If} $WebCodexEnvironmentDir == ""',
-        '      ExecWait \'"$WebCodexTrustedCLI" environment installer-verify --candidate-dir "$WebCodexCandidate" --expected-runtime-dir "$WebCodexInstallDir\\webcodex-runtime" --json\' $0',
+        environment_upgrade_command(
+            '      ExecWait \'"$WebCodexTrustedCLI" environment installer-verify --candidate-dir "$WebCodexCandidate" --expected-runtime-dir "$WebCodexInstallDir\\webcodex-runtime" --json\' $0',
+            local_preview=local_preview,
+        ),
         '    ${Else}',
         '      ${If} $WebCodexUpgradeTargetFile != ""',
-        '        ExecWait \'"$WebCodexTrustedCLI" environment installer-verify --candidate-dir "$WebCodexCandidate" --expected-runtime-dir "$WebCodexInstallDir\\webcodex-runtime" --environment-dir "$WebCodexEnvironmentDir" --upgrade-target-file "$WebCodexUpgradeTargetFile" --operation-id "$WebCodexBoundOperation" --json\' $0',
+        environment_upgrade_command(
+            '        ExecWait \'"$WebCodexTrustedCLI" environment installer-verify --candidate-dir "$WebCodexCandidate" --expected-runtime-dir "$WebCodexInstallDir\\webcodex-runtime" --environment-dir "$WebCodexEnvironmentDir" --upgrade-target-file "$WebCodexUpgradeTargetFile" --operation-id "$WebCodexBoundOperation" --json\' $0',
+            local_preview=local_preview,
+        ),
         '      ${Else}',
-        '      ExecWait \'"$WebCodexTrustedCLI" environment installer-verify --candidate-dir "$WebCodexCandidate" --expected-runtime-dir "$WebCodexInstallDir\\webcodex-runtime" --environment-dir "$WebCodexEnvironmentDir" --json\' $0',
+        environment_upgrade_command(
+            '      ExecWait \'"$WebCodexTrustedCLI" environment installer-verify --candidate-dir "$WebCodexCandidate" --expected-runtime-dir "$WebCodexInstallDir\\webcodex-runtime" --environment-dir "$WebCodexEnvironmentDir" --json\' $0',
+            local_preview=local_preview,
+        ),
         '      ${EndIf}',
         '    ${EndIf}',
         '    ${EndIf}',

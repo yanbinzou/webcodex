@@ -5,7 +5,16 @@ export interface CloudflareConnectionStatus {
   public_origin: string | null; oauth_configured: boolean; observed_authorization: boolean;
   registration_available?: boolean; observed_tool_call?: boolean;
   configured_revision: number; applied_revision: number | null; local_target: string; reason_code: string | null;
+  configured_protocol?: "auto" | "quic" | "http2";
+  active_protocol?: "auto" | "quic" | "http2" | null;
+  protocol_fallback?: boolean;
+  edge_connections?: number;
+  reconnect_count?: number;
+  last_reconnect_unix_ms?: number | null;
+  last_start_failure?: string | null;
+  last_disconnect_reason?: string | null;
 }
+export type CloudflareTransportProtocol = "auto" | "quic" | "http2";
 export type CloudflareConnectionRequest =
   | { action: "status"; profile_id: string }
   | { action: "start"; profile_id: string; server_instance_id: string; expected_revision: number; expected_generation: number; expected_configuration_id: string }
@@ -32,6 +41,7 @@ export interface TunnelConnection {
   source: "file" | "environment" | "invalid";
   host_mode: TunnelHostMode;
   server_restart_required: boolean;
+  transport_protocol?: CloudflareTransportProtocol;
   lifecycle: ConnectionLifecycle;
   pid: number | null;
   health: "unknown" | "healthy" | "degraded";
@@ -68,6 +78,7 @@ export interface TunnelProfileRequest {
   autostart: boolean;
   host_mode: TunnelHostMode;
   expected_revision: number | null;
+  transport_protocol?: CloudflareTransportProtocol;
 }
 export type TunnelProfileAction = "start" | "stop" | "restart" | "delete";
 export interface McpProviderProfile {

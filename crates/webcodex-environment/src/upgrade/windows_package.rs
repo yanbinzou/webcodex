@@ -67,6 +67,85 @@ fn require_windows() -> SetupResultValue<()> {
     }
 }
 
+// `fs::canonicalize` on Windows stores `\\?\D:\...` (or `\\?\UNC\...`).
+// The installer passes the registry InstallLocation without that prefix.
+// Compare those two spellings as the same absolute path. Do not resolve `.`,
+// `..`, links, or device paths; owner and reparse checks still use the
+// installer-supplied path itself.
+pub(super) fn windows_install_paths_equivalent(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (
+        windows_literal_install_path(left),
+        windows_literal_install_path(right),
+    ) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn windows_literal_install_path(path: &Path) -> Option<String> {
+    let text = path.to_str()?.replace('/', "\\");
+    let text = text.as_str();
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        return literal_unc(unc).map(|body| format!(r"\\{body}"));
+    }
+    if let Some(dos) = text.strip_prefix(r"\\?\") {
+        return literal_dos(dos).then(|| dos.to_string());
+    }
+    if let Some(rest) = text.strip_prefix(r"\\") {
+        if rest.starts_with(['?', '.']) {
+            return None;
+        }
+        return literal_unc(rest).map(|body| format!(r"\\{body}"));
+    }
+    literal_dos(text).then(|| text.to_string())
+}
+
+fn literal_dos(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    if bytes.len() < 4 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return false;
+    }
+    literal_components(&path[3..])
+}
+
+fn literal_unc(path: &str) -> Option<&str> {
+    let (server, rest) = path.split_once('\\')?;
+    let (share, tail) = rest.split_once('\\')?;
+    if !literal_path_part(server) || !literal_path_part(share) || !literal_components(tail) {
+        return None;
+    }
+    Some(path)
+}
+
+fn literal_components(path: &str) -> bool {
+    !path.is_empty() && path.split('\\').all(literal_path_part)
+}
+
+fn literal_path_part(part: &str) -> bool {
+    !part.is_empty()
+        && part != "."
+        && part != ".."
+        && !part.ends_with([' ', '.'])
+        && !part
+            .chars()
+            .any(|ch| ch.is_control() || "<>:\"/|?*".contains(ch))
+}
+
+fn path_maps_equivalent(
+    left: &BTreeMap<String, PathBuf>,
+    right: &BTreeMap<String, PathBuf>,
+) -> bool {
+    left.len() == right.len()
+        && left.iter().all(|(name, path)| {
+            right
+                .get(name)
+                .is_some_and(|other| windows_install_paths_equivalent(path, other))
+        })
+}
+
 fn targets(runtime: &Path) -> SetupResultValue<BTreeMap<String, PathBuf>> {
     if !runtime.is_absolute()
         || runtime.file_name().and_then(|s| s.to_str()) != Some("webcodex-runtime")
@@ -281,9 +360,15 @@ async fn classify_inner(
     if let Some(record) = store.load_environment()? {
         checked_owner(&store.root().join("environment.json"), &owner)?;
         if record.request.account.identity != owner
-            || record.request.binaries.cli != files["webcodex"]
-            || record.request.binaries.server != files["webcodex-server"]
-            || record.request.binaries.runner != files["webcodex-runner"]
+            || !windows_install_paths_equivalent(&record.request.binaries.cli, &files["webcodex"])
+            || !windows_install_paths_equivalent(
+                &record.request.binaries.server,
+                &files["webcodex-server"],
+            )
+            || !windows_install_paths_equivalent(
+                &record.request.binaries.runner,
+                &files["webcodex-runner"],
+            )
         {
             return Err(error(
                 "installer_owner",
@@ -389,12 +474,12 @@ fn load_bound(store: &EnvironmentStore, runtime: &Path) -> SetupResultValue<Pack
     if journal.schema_version != 1
         || !candidate_authorized(&journal.candidate)
         || journal.owner_identity != owner
-        || journal.runtime_dir != runtime
+        || !windows_install_paths_equivalent(&journal.runtime_dir, runtime)
         || !matches!(
             journal.kind,
             InstallationKind::Legacy | InstallationKind::Unconfigured
         )
-        || receipt(&journal).targets != expected
+        || !path_maps_equivalent(&receipt(&journal).targets, &expected)
         || journal.programs.len() != expected.len()
         || uuid::Uuid::parse_str(&journal.operation_id).is_err()
     {

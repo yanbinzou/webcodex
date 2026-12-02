@@ -131,12 +131,17 @@ fn managed_desktop_target(binaries: &RuntimeBinaries) -> Option<PathBuf> {
     // Linux .desktop entries, NSIS metadata, and OS launcher registrations
     // belong to the package manager's installation transaction.
     let runtime = binaries.cli.parent()?;
-    if binaries.cli != runtime.join(format!("webcodex{}", std::env::consts::EXE_SUFFIX))
-        || binaries.server
-            != runtime.join(format!("webcodex-server{}", std::env::consts::EXE_SUFFIX))
-        || binaries.runner
-            != runtime.join(format!("webcodex-runner{}", std::env::consts::EXE_SUFFIX))
-    {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    if !windows_package::windows_install_paths_equivalent(
+        &binaries.cli,
+        &runtime.join(format!("webcodex{suffix}")),
+    ) || !windows_package::windows_install_paths_equivalent(
+        &binaries.server,
+        &runtime.join(format!("webcodex-server{suffix}")),
+    ) || !windows_package::windows_install_paths_equivalent(
+        &binaries.runner,
+        &runtime.join(format!("webcodex-runner{suffix}")),
+    ) {
         return None;
     }
     #[cfg(target_os = "linux")]
@@ -399,14 +404,36 @@ pub async fn verify_prepared_installation(
     receipt_path: &Path,
     candidate_dir: &Path,
 ) -> SetupResultValue<PreparedInstallationReceipt> {
-    verify_prepared_installation_for(receipt_path, candidate_dir, PackageInspection::Installed)
-        .await
+    verify_prepared_installation_for(
+        receipt_path,
+        candidate_dir,
+        PackageInspection::Installed,
+        false,
+    )
+    .await
+}
+
+/// The feature-built Preview CLI may verify its own prepared Environment
+/// transaction. A published journal still has to pass the HTTPS check, and
+/// this entry refuses to treat a Preview as published provenance.
+pub async fn verify_prepared_local_preview(
+    receipt_path: &Path,
+    candidate_dir: &Path,
+) -> SetupResultValue<PreparedInstallationReceipt> {
+    verify_prepared_installation_for(
+        receipt_path,
+        candidate_dir,
+        PackageInspection::Installed,
+        true,
+    )
+    .await
 }
 
 pub(crate) async fn verify_prepared_installation_for(
     receipt_path: &Path,
     candidate_dir: &Path,
     inspection: PackageInspection,
+    local_preview: bool,
 ) -> SetupResultValue<PreparedInstallationReceipt> {
     if !receipt_path.is_absolute()
         || receipt_path.file_name().and_then(|name| name.to_str()) != Some(PREPARED_RECEIPT)
@@ -461,8 +488,11 @@ pub(crate) async fn verify_prepared_installation_for(
             "The prepared installation differs from the saved environment",
         ));
     }
+    if local_preview {
+        admit_local_preview_candidate(&journal.candidate)?;
+    }
     if journal.phase != Phase::SnapshotReady
-        || !journal.candidate.provenance_verified
+        || (!local_preview && !journal.candidate.provenance_verified)
         || receipt != prepared_receipt(root, &journal)
     {
         return Err(error(
@@ -471,6 +501,9 @@ pub(crate) async fn verify_prepared_installation_for(
         ));
     }
     let candidate = verify_upgrade_candidate(candidate_dir)?;
+    if local_preview {
+        admit_local_preview_candidate(&candidate)?;
+    }
     if candidate.manifest_sha256 != receipt.manifest_sha256 {
         return Err(error(
             "upgrade_receipt",
@@ -486,7 +519,9 @@ pub(crate) async fn verify_prepared_installation_for(
         inspection,
     )?;
     package::verify_candidate_target(receipt.package_flavor, installed, receipt.installer_target)?;
-    verify_published_provenance(&candidate).await?;
+    if !local_preview {
+        verify_published_provenance(&candidate).await?;
+    }
     // The user-side prepare already ran the bounded metadata probe. Elevated
     // installer verification must never execute a candidate as administrator.
     verify_candidate_executable_headers(&candidate)?;
@@ -1327,6 +1362,17 @@ pub(crate) fn local_preview_candidate(candidate: &UpgradeCandidate) -> bool {
         && !candidate.provenance_verified
 }
 
+fn admit_local_preview_candidate(candidate: &UpgradeCandidate) -> SetupResultValue<()> {
+    if local_preview_candidate(candidate) {
+        Ok(())
+    } else {
+        Err(error(
+            "candidate_provenance",
+            "Local Preview requires an explicitly feature-built Windows CLI and a local-preview manifest",
+        ))
+    }
+}
+
 /// Proves that reinstalling this published package would not replace any
 /// managed program byte. This is read-only and never infers an EnvironmentStore.
 pub async fn verify_same_installed_package(
@@ -1530,7 +1576,7 @@ impl NativeEnvironment {
         store: &EnvironmentStore,
         candidate_dir: &Path,
     ) -> SetupResultValue<UpgradePreflight> {
-        self.upgrade_preflight_with_options(store, candidate_dir, false)
+        self.upgrade_preflight_with_options(store, candidate_dir, false, false)
             .await
     }
     /// Explicit development testing; never represented as verified release provenance.
@@ -1539,7 +1585,17 @@ impl NativeEnvironment {
         store: &EnvironmentStore,
         candidate_dir: &Path,
     ) -> SetupResultValue<UpgradePreflight> {
-        self.upgrade_preflight_with_options(store, candidate_dir, true)
+        self.upgrade_preflight_with_options(store, candidate_dir, true, false)
+            .await
+    }
+    /// Offline Preview of an existing Environment. The candidate stays unverified
+    /// against GitHub and cannot be a published release manifest.
+    pub async fn upgrade_preflight_local_preview(
+        &self,
+        store: &EnvironmentStore,
+        candidate_dir: &Path,
+    ) -> SetupResultValue<UpgradePreflight> {
+        self.upgrade_preflight_with_options(store, candidate_dir, false, true)
             .await
     }
     async fn upgrade_preflight_with_options(
@@ -1547,9 +1603,12 @@ impl NativeEnvironment {
         store: &EnvironmentStore,
         candidate_dir: &Path,
         development_build: bool,
+        local_preview: bool,
     ) -> SetupResultValue<UpgradePreflight> {
         let mut candidate = verify_upgrade_candidate(candidate_dir)?;
-        if !development_build {
+        if local_preview {
+            admit_local_preview_candidate(&candidate)?;
+        } else if !development_build {
             verify_published_provenance(&candidate).await?;
             candidate.provenance_verified = true;
         }
@@ -1604,7 +1663,7 @@ impl NativeEnvironment {
         store: &EnvironmentStore,
         candidate_dir: &Path,
     ) -> SetupResultValue<UpgradePreflight> {
-        self.upgrade_prepare_with_options(store, candidate_dir, false, None, None)
+        self.upgrade_prepare_with_options(store, candidate_dir, false, false, None, None)
             .await
     }
     pub async fn upgrade_prepare_development(
@@ -1612,7 +1671,17 @@ impl NativeEnvironment {
         store: &EnvironmentStore,
         candidate_dir: &Path,
     ) -> SetupResultValue<UpgradePreflight> {
-        self.upgrade_prepare_with_options(store, candidate_dir, true, None, None)
+        self.upgrade_prepare_with_options(store, candidate_dir, true, false, None, None)
+            .await
+    }
+    /// Prepare the Environment transaction for an offline Preview, including the
+    /// existing service stop. The journal is not marked as published provenance.
+    pub async fn upgrade_prepare_local_preview(
+        &self,
+        store: &EnvironmentStore,
+        candidate_dir: &Path,
+    ) -> SetupResultValue<UpgradePreflight> {
+        self.upgrade_prepare_with_options(store, candidate_dir, false, true, None, None)
             .await
     }
     /// Prepare only the environment/candidate/operation selected by the caller.
@@ -1623,7 +1692,7 @@ impl NativeEnvironment {
         candidate_dir: &Path,
         target: &UpgradeTarget,
     ) -> SetupResultValue<UpgradePreflight> {
-        self.upgrade_prepare_with_options(store, candidate_dir, false, Some(target), None)
+        self.upgrade_prepare_with_options(store, candidate_dir, false, false, Some(target), None)
             .await
     }
     /// Capture the operation created/resumed by this prepare while its Core
@@ -1639,6 +1708,7 @@ impl NativeEnvironment {
             .upgrade_prepare_with_options(
                 store,
                 candidate_dir,
+                false,
                 false,
                 Some(target),
                 Some(&mut receipt),
@@ -1659,6 +1729,7 @@ impl NativeEnvironment {
         store: &EnvironmentStore,
         candidate_dir: &Path,
         development_build: bool,
+        local_preview: bool,
         target: Option<&UpgradeTarget>,
         mut capture: Option<&mut Option<PreparedInstallationReceipt>>,
     ) -> SetupResultValue<UpgradePreflight> {
@@ -1685,7 +1756,9 @@ impl NativeEnvironment {
                 Some(&candidate.manifest_sha256),
             )?;
         }
-        if !development_build {
+        if local_preview {
+            admit_local_preview_candidate(&candidate)?;
+        } else if !development_build {
             verify_published_provenance(&candidate).await?;
             candidate.provenance_verified = true;
         }
@@ -1745,7 +1818,12 @@ impl NativeEnvironment {
             previous
         } else {
             let checked = self
-                .upgrade_preflight_with_options(store, candidate_dir, development_build)
+                .upgrade_preflight_with_options(
+                    store,
+                    candidate_dir,
+                    development_build,
+                    local_preview,
+                )
                 .await?;
             if !checked.ready {
                 return Err(checked.diagnostics[0].clone());

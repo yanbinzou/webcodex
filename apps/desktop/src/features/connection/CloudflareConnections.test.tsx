@@ -27,7 +27,11 @@ describe("Cloudflare connection configuration",()=>{
     fireEvent.change(screen.getByLabelText("Tunnel token"),{target:{value:"private-named-token"}});
     fireEvent.click(screen.getByRole("button",{name:"Save"}));
     await waitFor(()=>expect(saved?.provider).toEqual({kind:"cloudflare_named",public_origin:"https://mcp.example",tunnel_id:"named-id"}));
-    expect(saved).toMatchObject({cloudflare_token:"private-named-token",api_key:null,host_mode:"embedded",expected_revision:null});
+    expect(saved).toMatchObject({cloudflare_token:"private-named-token",api_key:null,host_mode:"embedded",expected_revision:null,transport_protocol:"auto"});
+    selectOption(screen.getByRole("combobox", { name: "Transport protocol" }), "http2");
+    fireEvent.change(screen.getByLabelText("Tunnel token"),{target:{value:"private-named-token"}});
+    fireEvent.click(screen.getByRole("button",{name:"Save"}));
+    await waitFor(()=>expect(saved?.transport_protocol).toBe("http2"));
     expect(screen.getByLabelText("Tunnel token")).toHaveValue("");
     expect(api.saveTunnelProfile.mock.calls[0][0].cloudflare_token).toBeNull();
   });
@@ -42,6 +46,8 @@ describe("Cloudflare connection configuration",()=>{
     fireEvent.click(screen.getByRole("button",{name:"Save"}));
     await waitFor(()=>expect(saved?.provider).toEqual({kind:"cloudflare_quick"}));
     expect(saved).toMatchObject({cloudflare_token:null,api_key:null,tunnel_id:"",oauth_dynamic_registration_enabled:false});
+    expect(saved?.transport_protocol).toBeUndefined();
+    expect(screen.queryByLabelText("Transport protocol")).toBeNull();
   });
   it("routes legacy setup through Connect Gemini and never creates a parallel Cloudflare store",()=>{
     const onSetup=vi.fn(),onClose=vi.fn();
@@ -96,6 +102,26 @@ describe("Cloudflare private native controls and OAuth handoff",()=>{
     expect(api.cloudflareConnection.mock.calls.every(([request])=>request.action==="status")).toBe(true);
     fireEvent.click(screen.getByRole("button",{name:"Restart Server"}));
     expect(restart).toHaveBeenCalledOnce();
+  });
+  it("shows named transport diagnostics and hides credential-shaped text", async () => {
+    api.cloudflareConnection.mockResolvedValue({
+      ...status,
+      configured_protocol: "auto",
+      active_protocol: "http2",
+      protocol_fallback: true,
+      edge_connections: 0,
+      reconnect_count: 2,
+      last_reconnect_unix_ms: Date.parse("2026-12-02T00:00:00Z"),
+      last_start_failure: "Authorization: Bearer private-named-token",
+      last_disconnect_reason: "edge_connections_lost",
+    });
+    render(wrap(<CloudflareConnectionCard profile={connectionFixture({id:"cf",revision:4,provider:{kind:"cloudflare_named",public_origin:"https://current.example",tunnel_id:"named"},tunnel_id:"named",source:"environment",host_mode:"embedded",transport_protocol:"http2"})} canStart busy={false} onEdit={vi.fn()} onDelete={vi.fn()} />));
+    fireEvent.click(screen.getByText("Advanced connection settings"));
+    expect(await screen.findByText("http2 (auto)")).toBeInTheDocument();
+    expect(screen.getByText("edge_connections_lost")).toBeInTheDocument();
+    expect(screen.getByText("2")).toBeInTheDocument();
+    expect(screen.queryByText(/private-named-token/)).toBeNull();
+    expect(screen.queryByText(/Bearer/)).toBeNull();
   });
   it("does not infer a Server restart from an ordinary control failure",async()=>{
     api.cloudflareConnection.mockRejectedValue(new Error("private-response-body"));

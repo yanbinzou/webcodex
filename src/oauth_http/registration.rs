@@ -4,7 +4,7 @@ use webcodex_store::DynamicRegistrationOutcome;
 
 use super::clients::{registration_redirect_uris, MAX_CLIENT_NAME_LEN};
 use super::responses::{apply_oauth_no_store_headers, OAuthTokenError};
-use super::{normalize_oauth_scopes, OAUTH_OFFLINE_ACCESS_SCOPE};
+use super::{narrow_oauth_grant, record_oauth_failure, OAUTH_OFFLINE_ACCESS_SCOPE};
 use crate::models::{DynamicClientAuth, DynamicClientRegistration, OAuthClientRecord};
 
 #[derive(Deserialize)]
@@ -92,8 +92,22 @@ pub(crate) async fn oauth_register(
         .token_endpoint_auth_method
         .unwrap_or(DynamicClientAuth::Basic);
     let ceiling = webcodex_core::authority::profiles::LOCAL_USER.join(" ");
-    let scopes = normalize_oauth_scopes(input.scope.as_deref(), &ceiling)
-        .map_err(|_| invalid_metadata("unsupported scope"))?;
+    let grant = narrow_oauth_grant(
+        input.scope.as_deref(),
+        &ceiling,
+        crate::public_ingress_auth::entry(depot).is_some(),
+    )
+    .map_err(|error| {
+        record_oauth_failure(
+            "registration",
+            "invalid_client_metadata",
+            "dcr",
+            input.scope.as_deref(),
+        );
+        let _ = error;
+        invalid_metadata("unsupported scope")
+    })?;
+    let scopes = grant.granted;
     let allowed_scopes = scopes
         .split_ascii_whitespace()
         .filter(|s| *s != OAUTH_OFFLINE_ACCESS_SCOPE)

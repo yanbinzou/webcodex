@@ -34,6 +34,7 @@ fn update_service_inventory_matches_core_tunnel_ownership() {
         runtime_revision: 1,
         installed,
         started: installed,
+        transport_protocol: webcodex_environment::CloudflareTransportProtocol::Auto,
     };
     assert!(standalone_tunnel_service(&profile(
         webcodex_environment::TunnelHostMode::Standalone,

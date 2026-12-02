@@ -51,6 +51,26 @@ pub(crate) struct CloudflareStatus {
     pub applied_revision: Option<u64>,
     pub local_target: String,
     pub reason_code: Option<String>,
+    #[serde(default = "default_configured_protocol")]
+    pub configured_protocol: String,
+    #[serde(default)]
+    pub active_protocol: Option<String>,
+    #[serde(default)]
+    pub protocol_fallback: bool,
+    #[serde(default)]
+    pub edge_connections: u32,
+    #[serde(default)]
+    pub reconnect_count: u64,
+    #[serde(default)]
+    pub last_reconnect_unix_ms: Option<u64>,
+    #[serde(default)]
+    pub last_start_failure: Option<String>,
+    #[serde(default)]
+    pub last_disconnect_reason: Option<String>,
+}
+
+fn default_configured_protocol() -> String {
+    "auto".to_owned()
 }
 
 struct Attempt {
@@ -250,6 +270,7 @@ impl CloudflareControl {
                 .public_ingress_registration_available(&entry.fence())
                 .unwrap_or(false)
         });
+        let diagnostics = cloudflare_diagnostics(&profile);
         Ok(CloudflareStatus {
             configuration_id: profile.configuration_id.clone(),
             profile_id: id.to_owned(),
@@ -302,6 +323,14 @@ impl CloudflareControl {
                     })
                 })
                 .map(str::to_owned),
+            configured_protocol: diagnostics.configured_protocol,
+            active_protocol: diagnostics.active_protocol,
+            protocol_fallback: diagnostics.protocol_fallback,
+            edge_connections: diagnostics.edge_connections,
+            reconnect_count: diagnostics.reconnect_count,
+            last_reconnect_unix_ms: diagnostics.last_reconnect_unix_ms,
+            last_start_failure: diagnostics.last_start_failure,
+            last_disconnect_reason: diagnostics.last_disconnect_reason,
         })
     }
 
@@ -694,6 +723,12 @@ impl CloudflareControl {
                                 .token_file
                                 .as_deref()
                                 .ok_or("cloudflare_token_unavailable")?,
+                            profile.transport_protocol,
+                            &profile
+                                .readiness_path
+                                .parent()
+                                .unwrap_or(std::path::Path::new("."))
+                                .join("diagnostics"),
                             deadline,
                         )
                         .await
@@ -746,6 +781,54 @@ impl CloudflareControl {
         task.abort();
         Err("cloudflare_stale_attempt")
     }
+}
+
+fn cloudflare_diagnostics(profile: &CloudflareTunnelRuntimeProfile) -> CloudflareStatus {
+    let configured_protocol = match &profile.provider {
+        TunnelProvider::CloudflareQuick => "http2".to_owned(),
+        TunnelProvider::CloudflareNamed { .. } => profile.transport_protocol.as_str().to_owned(),
+        _ => "auto".to_owned(),
+    };
+    let mut status = CloudflareStatus {
+        configuration_id: String::new(),
+        profile_id: String::new(),
+        server_instance_id: String::new(),
+        process_generation: 0,
+        lifecycle: String::new(),
+        public_origin: None,
+        oauth_configured: false,
+        observed_authorization: false,
+        registration_available: false,
+        observed_tool_call: false,
+        configured_revision: 0,
+        applied_revision: None,
+        local_target: String::new(),
+        reason_code: None,
+        configured_protocol,
+        active_protocol: None,
+        protocol_fallback: false,
+        edge_connections: 0,
+        reconnect_count: 0,
+        last_reconnect_unix_ms: None,
+        last_start_failure: None,
+        last_disconnect_reason: None,
+    };
+    let Some(directory) = profile.readiness_path.parent() else {
+        return status;
+    };
+    let Some(snapshot) =
+        crate::cloudflare_recovery::read_diagnostics_snapshot(&directory.join("diagnostics"))
+    else {
+        return status;
+    };
+    status.active_protocol = snapshot.active_protocol;
+    status.protocol_fallback = snapshot.protocol_fallback;
+    status.edge_connections = snapshot.edge_connections;
+    status.reconnect_count = snapshot.reconnect_count;
+    status.last_reconnect_unix_ms = snapshot.last_reconnect_unix_ms;
+    status.last_start_failure = snapshot.last_start_failure;
+    status.last_disconnect_reason = snapshot.last_disconnect_reason;
+    status
 }
 
 fn probe_client() -> Result<reqwest::Client, &'static str> {

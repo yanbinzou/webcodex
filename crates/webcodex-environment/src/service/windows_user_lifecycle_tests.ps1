@@ -18,6 +18,7 @@ foreach ($definition in $functions) { . ([ScriptBlock]::Create($definition.Exten
 # Exercise the real minimum-rights P/Invoke against this test process only.
 $currentHandle = Open-TaskProcessWait $PID
 try {
+    if ($currentHandle.LimitedOnly) { throw 'current process denied synchronization' }
     if (Test-TaskProcessExited $currentHandle) { throw 'current test process is not exited' }
 } finally { Close-TaskProcessWait @($currentHandle) }
 if (!$currentHandle.IsClosed) { throw 'native observation handle leaked' }

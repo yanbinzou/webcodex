@@ -281,6 +281,7 @@ pub async fn verify_installer_authorization(
         &authorization.receipt_path,
         candidate_dir,
         crate::unified_update::install::package::PackageInspection::InstallerHook,
+        false,
     )
     .await?;
     if receipt != authorization.receipt {

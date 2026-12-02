@@ -82,6 +82,7 @@ fn fixture() -> (
         runtime_revision: 1,
         installed: false,
         started: false,
+        transport_protocol: CloudflareTransportProtocol::Auto,
     };
     store.write_json("tunnel.json", &vec![profile]).unwrap();
     let binary = std::env::current_exe().unwrap();

@@ -39,6 +39,7 @@ mod model_workflow;
 pub(crate) use webcodex_store::models;
 mod cloudflare_host;
 mod cloudflare_ingress;
+mod cloudflare_recovery;
 mod oauth_http;
 mod public_ingress_auth;
 pub use cloudflare_host::run_cloudflare_tunnel_with_stop;

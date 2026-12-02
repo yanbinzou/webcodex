@@ -319,6 +319,7 @@ describe("product workspace task flows", () => {
       topology: { ...state.topology!, server: { kind: "remote" as const, url: "https://central.example" }, runner: { kind: "none" as const } } } as DesktopState;
     render(wrap(<Dashboard state={viewer} refreshing={false} onRefresh={vi.fn()} activity={[]}
       onConnection={vi.fn()} onNavigate={vi.fn()} onStopQuickShare={vi.fn()} />, viewer));
+    expect(screen.getByRole("button", { name: /Claude/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add Project" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Desktop events/ })).toHaveTextContent("No Desktop events in this app session");
     expect(screen.queryByRole("button", { name: /Recent activity/ })).not.toBeInTheDocument();

@@ -40,6 +40,8 @@ pub struct CloudflareTunnelProfileRequest<'a> {
     pub provider: TunnelProvider,
     pub token: Option<&'a Secret>,
     pub ingress_port: Option<u16>,
+    /// `None` retains the saved Named protocol. Quick Tunnel rejects a non-auto value.
+    pub transport_protocol: Option<CloudflareTransportProtocol>,
 }
 
 /// Private launch input, deliberately neither serializable nor Debug-printable.
@@ -60,6 +62,7 @@ pub struct CloudflareTunnelRuntimeProfile {
     pub bootstrap_token: Secret,
     pub token_file: Option<PathBuf>,
     pub readiness_path: PathBuf,
+    pub transport_protocol: CloudflareTransportProtocol,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -563,6 +566,7 @@ pub(crate) fn snapshot(
         revision: profile.revision.max(1),
         installed: profile.installed,
         started: profile.started,
+        transport_protocol: profile.transport_protocol,
     })
 }
 
@@ -626,6 +630,7 @@ pub fn cloudflare_tunnel_profile(
         runner_client_id: environment.runner_client_id,
         ingress_port,
         token_file,
+        transport_protocol: profile.transport_protocol,
     })
 }
 
@@ -664,6 +669,8 @@ struct RuntimeBinding {
     token_ref: Option<String>,
     local_server_url: String,
     bootstrap_token: String,
+    #[serde(default)]
+    transport_protocol: CloudflareTransportProtocol,
 }
 
 /// Materialize current canonical desired state for the owner's next start.
@@ -690,6 +697,7 @@ pub fn materialize_cloudflare_tunnel_profiles(
             ingress_port: profile.ingress_port,
             local_server_url: profile.local_server_url,
             bootstrap_token: profile.bootstrap_token.expose().to_owned(),
+            transport_protocol: profile.transport_protocol,
             token_ref: profile
                 .token_file
                 .as_ref()
@@ -878,6 +886,7 @@ pub fn load_cloudflare_tunnel_materialization(
         local_target: format!("http://127.0.0.1:{}", binding.ingress_port),
         token_file,
         readiness_path: directory.join("readiness.json"),
+        transport_protocol: binding.transport_protocol,
     })
 }
 
@@ -1076,10 +1085,24 @@ fn updated_record(
         .unwrap_or_else(|| {
             existing.is_some_and(|profile| profile.oauth_dynamic_registration_enabled)
         });
+    let transport_protocol = match (&request.provider, request.transport_protocol) {
+        (TunnelProvider::CloudflareQuick, Some(protocol)) if !protocol.is_auto() => {
+            return Err(invalid(
+                "cloudflare_protocol",
+                "Quick Tunnel always uses HTTP/2 and does not accept another transport protocol",
+            ));
+        }
+        (TunnelProvider::CloudflareQuick, _) => CloudflareTransportProtocol::Auto,
+        (_, Some(protocol)) => protocol,
+        (_, None) => existing
+            .map(|profile| profile.transport_protocol)
+            .unwrap_or_default(),
+    };
     let runtime_changed = existing.is_none_or(|profile| {
         profile.oauth_dynamic_registration_enabled != oauth_dynamic_registration_enabled
             || profile.autostart != request.autostart
             || profile.provider != request.provider
+            || profile.transport_protocol != transport_protocol
     }) || token_changed;
     let profile = match existing {
         Some(saved) => TunnelRecord {
@@ -1102,6 +1125,7 @@ fn updated_record(
             },
             installed: saved.installed,
             started: saved.started,
+            transport_protocol,
         },
         None => TunnelRecord {
             oauth_dynamic_registration_enabled,
@@ -1115,6 +1139,7 @@ fn updated_record(
             runtime_revision: 1,
             installed: false,
             started: false,
+            transport_protocol,
         },
     };
     Ok((profile, runtime_changed))
