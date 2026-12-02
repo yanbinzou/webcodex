@@ -91,6 +91,7 @@ interface CardProps {
   profile: TunnelConnection;
   canStart: boolean;
   busy: boolean;
+  audience?: "gemini" | "claude";
   onEdit: () => void;
   onDelete: () => void;
   onRepair?: () => void;
@@ -103,7 +104,7 @@ export function CloudflareConnectionCard(props: CardProps) {
   return <CloudflareProfile key={JSON.stringify([profile.id, profile.configuration_id, profile.revision, canStart])} {...props} />;
 }
 
-function CloudflareProfile({ profile, canStart, busy, onEdit, onDelete, onRepair, onRestartServer, onEnableRegistration }: CardProps) {
+function CloudflareProfile({ profile, canStart, busy, audience = "gemini", onEdit, onDelete, onRepair, onRestartServer, onEnableRegistration }: CardProps) {
   const c = useConnectionsTools(); const p = useProduct();
   const { t } = useLocale();
   const { status, failure, failureCode, actionPending, run, refresh } = useCloudflareControl(profile, canStart);
@@ -136,7 +137,7 @@ function CloudflareProfile({ profile, canStart, busy, onEdit, onDelete, onRepair
         return;
       }
       if (action === "copy") { await writeText(origin + "/mcp"); kind = "copied"; }
-      else { await desktopApi.openDiagnosticResource("gemini_apps"); return; }
+      else { await desktopApi.openDiagnosticResource(audience === "claude" ? "claude_ai" : "gemini_apps"); return; }
     } catch { kind = action === "copy" ? "clipboardRecovery" : "openGeminiFailed"; }
     if (alive.current) setHandoffFeedback({origin, instance: status.server_instance_id, generation: status.process_generation, kind});
   };
@@ -149,10 +150,10 @@ function CloudflareProfile({ profile, canStart, busy, onEdit, onDelete, onRepair
   const registrationUnavailable = dcr && running && !verifying && !status.registration_available;
   const manualButton = <button type="button" className="secondary-button" disabled={disabled || !running || !observedOrigin} onClick={() => setOauth(status)}>{c("configureOauth")}</button>;
   const address = origin && <div className="connection-id gemini-mcp-address" role="status">
-      <strong>{dcr ? c("publicUrlReadyLabel") : "MCP"}</strong>
+      <strong>{dcr ? c(audience === "claude" ? "claudeMcpAddress" : "publicUrlReadyLabel") : "MCP"}</strong>
       <code>{origin}/mcp</code>
       <button type="button" className="secondary-button" onClick={() => void handoff("copy")}>{feedback === "copied" ? p("copied") : c("copyMcpAddress")}</button>
-      {dcr && <button type="button" className="primary-button" onClick={() => void handoff("open")}>{c("openGemini")}</button>}
+      {dcr && <button type="button" className="primary-button" onClick={() => void handoff("open")}>{c(audience === "claude" ? "openClaude" : "openGemini")}</button>}
     </div>;
   const advanced = dcr || Boolean(onEnableRegistration);
   const awaitingGeminiUrl = Boolean(onEnableRegistration || dcr) && !origin;
@@ -179,17 +180,18 @@ function CloudflareProfile({ profile, canStart, busy, onEdit, onDelete, onRepair
     : status?.lifecycle === "running" ? p("running")
     : status?.lifecycle === "disconnected" ? c("cloudflareDisconnected")
     : status?.lifecycle === "stopped" ? p("stopped") : c("awaitingStatus");
-  return <article className="connection-profile" aria-labelledby={`connection-${profile.id}`} data-tunnel-profile-id={profile.id}>
-    <header className="workspace-section-heading"><div><h2 id={`connection-${profile.id}`}>{profile.name}</h2><span className="workspace-observation">{quick ? c("cloudflareQuick") : c("cloudflareNamed")}</span></div><span role="status" className="connection-state">{stateText}</span></header>
-    {onEnableRegistration && !dcr && <div><button type="button" className="primary-button" disabled={disabled} onClick={onEnableRegistration}>{c("connectGemini")}</button></div>}
+  const headingId = `connection-${profile.id}${audience === "claude" ? "-claude" : ""}`;
+  return <article className="connection-profile" aria-labelledby={headingId} data-tunnel-profile-id={profile.id} data-connection-audience={audience}>
+    <header className="workspace-section-heading"><div><h2 id={headingId}>{profile.name}</h2><span className="workspace-observation">{quick ? c("cloudflareQuick") : c("cloudflareNamed")}</span></div><span role="status" className="connection-state">{stateText}</span></header>
+    {onEnableRegistration && !dcr && <div><button type="button" className="primary-button" disabled={disabled} onClick={onEnableRegistration}>{c(audience === "claude" ? "connectClaude" : "connectGemini")}</button></div>}
     {onEnableRegistration && dcr && !active && !ingressNotApplied && !identityRepair && <button className="primary-button"
-      disabled={disabled || unselectedService || (canStart && !status)} onClick={onEnableRegistration}>{c("connectGemini")}</button>}
+      disabled={disabled || unselectedService || (canStart && !status)} onClick={onEnableRegistration}>{c(audience === "claude" ? "connectClaude" : "connectGemini")}</button>}
     {(!onEnableRegistration || dcr) && address}
     {awaitingGeminiUrl && <div className="gemini-endpoint-pending" role="status">
       <strong>{c("publicUrlMissing")}</strong>
       <p>{missingUrlReason}</p>
     </div>}
-    {origin && dcr && !status?.observed_authorization && <p>{c("addInGemini")}</p>}
+    {origin && dcr && !status?.observed_authorization && <p>{c(audience === "claude" ? "addInClaude" : "addInGemini")}</p>}
     {feedback && feedback !== "copied" && <p role="alert">{c(feedback)}</p>}
     {quick && <p className="workspace-notice">{c("quickReauthorize")}</p>}
     {unselectedService && <p className="workspace-notice">{c("cloudflareSelectService")}</p>}

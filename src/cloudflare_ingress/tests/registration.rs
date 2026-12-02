@@ -280,6 +280,13 @@ async fn gemini_cloudflare_dcr_browser_consent_pkce_mcp_call_refresh_and_revocat
         &json!({"issuer": ORIGIN})
     ));
     assert_eq!(metadata["issuer"], ORIGIN);
+    let advertised = metadata["scopes_supported"].as_array().unwrap();
+    assert!(advertised.iter().any(|scope| scope == "offline_access"));
+    assert!(advertised.iter().any(|scope| scope == "runtime:read"));
+    assert!(!advertised
+        .iter()
+        .any(|scope| scope == "account:manage" || scope == "admin"));
+    assert_eq!(resource["scopes_supported"], metadata["scopes_supported"]);
     let endpoint = |name: &str| metadata[name].as_str().unwrap();
     let reg = json_response(TestClient::post(endpoint("registration_endpoint")).json(&json!({
         "redirect_uris":[CALLBACK], "client_name":"Gemini test", "grant_types":["authorization_code","refresh_token"], "scope":"runtime:read"
@@ -493,4 +500,113 @@ async fn gemini_cloudflare_dcr_browser_consent_pkce_mcp_call_refresh_and_revocat
         .status_code,
         Some(StatusCode::UNAUTHORIZED)
     );
+}
+
+#[tokio::test]
+async fn claude_dcr_narrows_a_full_discovery_scope_request_without_account_admin() {
+    let _env = crate::auth::AuthEnvGuard::auth_required();
+    let fixture = Fixture::new();
+    enable_dcr(&fixture);
+    let (_, entry) = activate_quick_fixture(&fixture.control, ORIGIN);
+    let db = &fixture.control.db;
+    let service = public_service(&fixture.control);
+    let owner = db.get_user_by_id(&entry.owner_user_id).unwrap().unwrap();
+    let pat = crate::test_support::seed_user_token_with_scopes(db, &owner, "admin");
+    let requested = crate::oauth_http::oauth_discovery_scopes_supported().join(" ");
+    let reg = json_response(
+        TestClient::post(&format!("{ORIGIN}/oauth/register")).json(&json!({
+            "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+            "client_name": "Claude",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+            "scope": requested,
+        })),
+        &service,
+        StatusCode::CREATED,
+    )
+    .await;
+    let granted = reg["scope"].as_str().unwrap();
+    assert!(granted.contains("runtime:read"));
+    assert!(granted.contains("offline_access"));
+    assert!(!granted
+        .split_whitespace()
+        .any(|scope| scope == "account:manage" || scope == "admin"));
+    assert!(reg.get("client_secret").is_none());
+    let id = reg["client_id"].as_str().unwrap();
+    let stored = db.get_oauth_client_by_client_id(id).unwrap().unwrap();
+    assert!(!stored
+        .allowed_scopes
+        .split_whitespace()
+        .any(|scope| scope == "account:manage"));
+    assert_eq!(
+        stored.allowed_scopes,
+        webcodex_core::authority::profiles::LOCAL_USER.join(" ")
+    );
+
+    let verifier = "q".repeat(43);
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let params = form(&[
+        ("client_id", id),
+        ("response_type", "code"),
+        ("redirect_uri", "https://claude.ai/api/mcp/auth_callback"),
+        ("scope", &requested),
+        ("resource", &format!("{ORIGIN}/mcp")),
+        ("code_challenge", &challenge),
+        ("code_challenge_method", "S256"),
+        ("state", "claude"),
+    ]);
+    let login = post_form(
+        &format!("{ORIGIN}/oauth/authorize/login"),
+        form(&[
+            ("token", &pat),
+            ("return_to", &format!("/oauth/authorize?{params}")),
+        ]),
+    )
+    .send(&service)
+    .await;
+    assert_eq!(login.status_code, Some(StatusCode::FOUND));
+    let cookie = login.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let approved = post_form(
+        &format!("{ORIGIN}/oauth/authorize/consent"),
+        format!("{params}&decision=allow"),
+    )
+    .add_header("cookie", cookie, true)
+    .add_header("origin", ORIGIN, true)
+    .send(&service)
+    .await;
+    assert_eq!(approved.status_code, Some(StatusCode::FOUND));
+    let redirect = url::Url::parse(approved.headers()["location"].to_str().unwrap()).unwrap();
+    let code = redirect
+        .query_pairs()
+        .find(|(key, _)| key == "code")
+        .unwrap()
+        .1
+        .into_owned();
+    let tokens = json_response(
+        post_form(
+            &format!("{ORIGIN}/oauth/token"),
+            form(&[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("redirect_uri", "https://claude.ai/api/mcp/auth_callback"),
+                ("code_verifier", &verifier),
+                ("client_id", id),
+            ]),
+        ),
+        &service,
+        StatusCode::OK,
+    )
+    .await;
+    let token_scope = tokens["scope"].as_str().unwrap();
+    assert_eq!(token_scope, granted);
+    assert!(!token_scope
+        .split_whitespace()
+        .any(|scope| scope == "account:manage" || scope == "admin"));
+    assert!(!tokens.to_string().contains(&pat));
 }

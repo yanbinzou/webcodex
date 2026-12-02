@@ -104,11 +104,13 @@ fn dynamically_registered_clients_narrow_global_discovery_scopes_without_widenin
     let (mut client, _) = seed_client(&db, &owner, "manual");
     let global = oauth_discovery_scopes_supported().join(" ");
 
-    // Existing manually registered clients keep strict allow-list semantics.
-    assert_eq!(
-        scope_registry::normalize_authorize_scopes(Some(&global), &client).unwrap_err(),
-        OAuthAuthorizeError::InvalidScope("invalid scope")
-    );
+    // Manual and dynamic clients both narrow; neither receives scopes outside
+    // its stored allow-list.
+    let manual = scope_registry::normalize_authorize_scopes(Some(&global), &client, false).unwrap();
+    assert_eq!(manual, "runtime:read project:read offline_access");
+    assert!(!manual.contains("account:manage"));
+    assert!(!manual.contains("admin"));
+    assert!(!manual.contains("computer:control"));
 
     client.dynamic_registration = Some(crate::models::DynamicClientRegistration {
         issuer: "https://example.test".to_string(),
@@ -116,7 +118,8 @@ fn dynamically_registered_clients_narrow_global_discovery_scopes_without_widenin
         refresh: true,
     });
     client.allowed_scopes = webcodex_core::authority::profiles::LOCAL_USER.join(" ");
-    let narrowed = scope_registry::normalize_authorize_scopes(Some(&global), &client).unwrap();
+    let narrowed =
+        scope_registry::normalize_authorize_scopes(Some(&global), &client, true).unwrap();
     assert_eq!(
         narrowed,
         format!("{} offline_access", client.allowed_scopes)
@@ -124,15 +127,72 @@ fn dynamically_registered_clients_narrow_global_discovery_scopes_without_widenin
     assert!(!narrowed.contains("account:manage"));
     assert!(!narrowed.contains("computer:control"));
 
+    client.allowed_scopes = format!("{} account:manage", client.allowed_scopes);
+    let public_grant =
+        scope_registry::normalize_authorize_scopes(Some(&global), &client, true).unwrap();
+    assert!(!public_grant
+        .split_whitespace()
+        .any(|scope| scope == "account:manage"));
+    assert!(!public_grant
+        .split_whitespace()
+        .any(|scope| scope == "admin"));
+    let private_grant = scope_registry::normalize_authorize_scopes(
+        Some("runtime:read account:manage"),
+        &client,
+        false,
+    )
+    .unwrap();
+    assert!(private_grant
+        .split_whitespace()
+        .any(|scope| scope == "account:manage"));
+
     // Unknown scopes and a request with no permitted WebCodex permission fail closed.
     assert_eq!(
-        scope_registry::normalize_authorize_scopes(Some("runtime:read unknown"), &client)
+        scope_registry::normalize_authorize_scopes(Some("runtime:read unknown"), &client, true)
             .unwrap_err(),
         OAuthAuthorizeError::InvalidScope("invalid scope")
     );
     assert_eq!(
-        scope_registry::normalize_authorize_scopes(Some("account:manage offline_access"), &client)
-            .unwrap_err(),
+        scope_registry::normalize_authorize_scopes(
+            Some("account:manage offline_access"),
+            &client,
+            true
+        )
+        .unwrap_err(),
         OAuthAuthorizeError::InvalidScope("empty scope")
     );
+}
+
+#[test]
+fn public_ingress_discovery_omits_account_administration_and_keeps_offline_access() {
+    let scopes = scope_registry::oauth_public_ingress_discovery_scopes();
+    assert!(scopes.contains(&"offline_access"));
+    assert!(scopes.contains(&"runtime:read"));
+    assert!(!scopes
+        .iter()
+        .any(|scope| *scope == "account:manage" || *scope == "admin"));
+    assert!(oauth_discovery_scopes_supported().contains(&"account:manage"));
+}
+
+#[test]
+fn oauth_failure_diagnostics_keep_scope_names_and_drop_credentials() {
+    let requested = "runtime:read account:manage offline_access Bearer private-pat eyJhbGciOiJsecret.payload.signature client_secret=super-secret";
+    let line = scope_registry::oauth_failure_line(
+        "registration",
+        "invalid_client_metadata",
+        "dcr",
+        Some(requested),
+        "trace-fixture",
+    );
+    assert!(line.contains("stage=registration"));
+    assert!(line.contains("error=invalid_client_metadata"));
+    assert!(line.contains("client=dcr"));
+    assert!(line.contains("account:manage"));
+    assert!(line.contains("offline_access"));
+    assert!(line.contains("trace=trace-fixture"));
+    assert!(!line.contains("private-pat"));
+    assert!(!line.contains("eyJ"));
+    assert!(!line.contains("super-secret"));
+    assert!(!line.to_ascii_lowercase().contains("bearer"));
+    assert!(!line.contains("client_secret"));
 }

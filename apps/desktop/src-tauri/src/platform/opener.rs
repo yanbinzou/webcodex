@@ -19,6 +19,7 @@ pub fn directory(path: &Path) -> DesktopResult<()> {
 }
 
 pub(crate) const GEMINI_APPS: &str = "https://gemini.google.com/apps";
+pub(crate) const CLAUDE_CONNECTORS: &str = "https://claude.ai/settings/connectors";
 
 pub fn url(url: &str) -> DesktopResult<()> {
     let parsed = url::Url::parse(url).map_err(|_| unavailable())?;
@@ -31,7 +32,7 @@ pub fn url(url: &str) -> DesktopResult<()> {
         && parsed.port().is_none()
         && (parsed.path() == "/yyjeqhc/webcodex"
             || parsed.path().starts_with("/yyjeqhc/webcodex/"));
-    if (!local && !github && url != GEMINI_APPS)
+    if (!local && !github && url != GEMINI_APPS && url != CLAUDE_CONNECTORS)
         || !matches!(parsed.scheme(), "http" | "https")
         || !parsed.username().is_empty()
         || parsed.password().is_some()

@@ -1,5 +1,12 @@
 import type { CloudflareConnectionStatus, TunnelConnection } from "../../models/connections-tools";
 
+export function defaultClaudeProfile(profiles: TunnelConnection[]) {
+  const candidates = profiles.filter(profile => profile.provider && profile.provider.kind !== "openai");
+  return candidates.find(profile => profile.provider?.kind === "cloudflare_named" && profile.autostart)
+    ?? candidates.find(profile => profile.provider?.kind === "cloudflare_named")
+    ?? defaultGeminiProfile(profiles);
+}
+
 export function defaultGeminiProfile(profiles: TunnelConnection[]) {
   const candidates = profiles.filter(profile => profile.provider && profile.provider.kind !== "openai");
   return candidates.find(profile => profile.autostart)

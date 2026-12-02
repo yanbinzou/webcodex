@@ -30,7 +30,7 @@ export default function App() {
 function DesktopApp() {
   const { t } = useLocale();
   const [completionEnvironment, setCompletionEnvironment] = useState<string | null>(null);
-  const [connectionFocus, setConnectionFocus] = useState<"chatgpt" | "gemini">();
+  const [connectionFocus, setConnectionFocus] = useState<"chatgpt" | "gemini" | "claude">();
   const [extensionTab, setExtensionTab] = useState<ExtensionTab>();
   const [settingsSection, setSettingsSection] = useState<"diagnostics" | "runtime" | "network" | "access" | undefined>();
   const { state, activity, chatgptActivityQueryStatus, navigation, previousPage, setNavigation, refreshing, preserveWorkspacePollDeadline, error, setError, cancelSubmittingId, showSetup, setupOrigin, closeSetup, setStartupAttempt, mainRef, commitState, openSetup, refresh, resumeRuntime, cancelCurrentOperation, runStateOperation } = useDesktopWorkspace();

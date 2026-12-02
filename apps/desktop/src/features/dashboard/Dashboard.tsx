@@ -9,7 +9,7 @@ import { ChatgptObservationText } from "../workspace/WorkspaceStatus";
 import type { ChatgptActivityQueryStatus } from "../../lib/desktop-observation";
 import { useWorkspace } from "../workspace/WorkspaceContext";
 import { useCloudflareControl } from "../connection/useCloudflareControl";
-import { defaultGeminiProfile, verifiedPublicOrigin } from "../connection/gemini-status";
+import { defaultClaudeProfile, defaultGeminiProfile, verifiedPublicOrigin } from "../connection/gemini-status";
 
 function GeminiStatus({ profile, ready }: { profile: TunnelConnection; ready: boolean }) {
   const { t } = useLocale();
@@ -28,7 +28,7 @@ interface DashboardProps {
   refreshing: boolean;
   onRefresh: () => Promise<void>;
   onNavigate: (page: "projects" | "activity") => void;
-  onConnection: (client: "chatgpt" | "gemini") => void;
+  onConnection: (client: "chatgpt" | "gemini" | "claude") => void;
   onStopQuickShare: () => void;
 }
 export function Dashboard({ state, chatgptActivityQueryStatus, activity, refreshing, onRefresh, onNavigate, onConnection, onStopQuickShare }: DashboardProps) {
@@ -38,6 +38,7 @@ export function Dashboard({ state, chatgptActivityQueryStatus, activity, refresh
   const profiles = state.connections?.profiles ?? [];
   const openai = profiles.filter(profile => !profile.provider || profile.provider.kind === "openai");
   const gemini = defaultGeminiProfile(profiles);
+  const claude = defaultClaudeProfile(profiles);
   const chatgpt = state.connections?.config_error ? "common.error"
     : openai.some(profile => profile.ready) && state.readiness.runtime_ready ? "appLink.ready"
     : openai.some(profile => profile.lifecycle === "starting") ? "appLink.start"
@@ -53,6 +54,7 @@ export function Dashboard({ state, chatgptActivityQueryStatus, activity, refresh
     <div className="dashboard-shortcuts">
       <button type="button" onClick={() => onConnection("chatgpt")}><MessageSquare aria-hidden="true" /><strong>ChatGPT</strong><span>{t(chatgpt)}<br /><ChatgptObservationText state={state} queryStatus={chatgptActivityQueryStatus} /></span><ArrowRight aria-hidden="true" /></button>
       <button type="button" onClick={() => onConnection("gemini")}><MessageSquare aria-hidden="true" /><strong>Gemini</strong><span>{gemini ? <GeminiStatus key={JSON.stringify([gemini.configuration_id, gemini.revision])} profile={gemini} ready={Boolean(state.persistent_environment && state.readiness.server === "ready")} /> : t(state.connections?.config_error ? "common.error" : "appLink.off")}</span><ArrowRight aria-hidden="true" /></button>
+      <button type="button" onClick={() => onConnection("claude")}><MessageSquare aria-hidden="true" /><strong>Claude</strong><span>{claude ? <GeminiStatus key={JSON.stringify(["claude", claude.configuration_id, claude.revision])} profile={claude} ready={Boolean(state.persistent_environment && state.readiness.server === "ready")} /> : t(state.connections?.config_error ? "common.error" : "appLink.off")}</span><ArrowRight aria-hidden="true" /></button>
       <button type="button" onClick={() => onNavigate("projects")}><Folder aria-hidden="true" /><strong>{p("projects")}</strong><span>{workspace.projects.length}</span><ArrowRight aria-hidden="true" /></button>
       <button type="button" onClick={() => onNavigate("activity")}><History aria-hidden="true" /><strong>{p("desktopEvents")}</strong><span>{latest ? activityMessage(latest, t) + " · " + formatTime(latest.timestamp_ms) : p("noDesktopEvents")}</span><ArrowRight aria-hidden="true" /></button>
     </div>

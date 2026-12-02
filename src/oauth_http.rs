@@ -73,7 +73,8 @@ pub(crate) use registration::oauth_register;
 use responses::apply_oauth_no_store_headers;
 pub(crate) use revoke::oauth_revoke;
 pub(crate) use scope_registry::{
-    normalize_oauth_scopes, oauth_discovery_scopes_supported, oauth_scopes_supported,
+    narrow_oauth_grant, normalize_oauth_scopes, oauth_discovery_scopes_supported,
+    oauth_public_ingress_discovery_scopes, oauth_scopes_supported, record_oauth_failure,
     OAUTH_OFFLINE_ACCESS_SCOPE,
 };
 #[cfg(test)]
