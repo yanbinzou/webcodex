@@ -97,6 +97,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows Preview installer regressions failed' }
           # Fail in seconds, before the expensive Desktop/CLI compilation,
           # if GitHub Actions is not the dedicated unsigned Preview workflow.
+          # Upstream stays on its designated PR or a manual dispatch of main.
+          # yanbinzou/webcodex may manually dispatch any refs/heads/* checkout,
+          # including cursor/cloudflare-named-tunnel-recovery-cc28. The result
+          # remains an unsigned local preview and does not claim release provenance.
           & py.exe -3.12 -c "import os, sys; sys.path.insert(0, 'scripts'); from collect_unified_installer_inputs import validate_local_preview_context; validate_local_preview_context(os.environ['EXPECTED_SHA'])"
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Preview CI provenance guard failed before compilation' }
       - name: Build the exact-commit unsigned Unified Preview

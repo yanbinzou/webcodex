@@ -26,6 +26,7 @@ fn profile() -> CloudflareTunnelRuntimeProfile {
         bootstrap_token: Secret::new("private-bootstrap-fixture".into()),
         token_file: None,
         readiness_path: PathBuf::from("/private/readiness.json"),
+        transport_protocol: CloudflareTransportProtocol::Auto,
     }
 }
 
@@ -61,6 +62,38 @@ fn cloudflare_configuration_is_explicit_and_credential_inputs_are_files() {
     assert_eq!(named.autostart, Some(false));
     assert_eq!(named.oauth_dynamic_registration_enabled, Some(true));
     assert_eq!(named.expected_revision, Some(7));
+    assert!(named.transport_protocol.is_none());
+    let http2 = input(&[
+        "configure-tunnel",
+        "named",
+        "--provider",
+        "cloudflare_named",
+        "--protocol",
+        "http2",
+    ])
+    .unwrap();
+    assert_eq!(
+        http2.transport_protocol,
+        Some(CloudflareTransportProtocol::Http2)
+    );
+    assert!(input(&[
+        "configure-tunnel",
+        "named",
+        "--provider",
+        "cloudflare_named",
+        "--protocol",
+        "udp",
+    ])
+    .is_err());
+    assert!(input(&[
+        "configure-tunnel",
+        "quick",
+        "--provider",
+        "cloudflare_quick",
+        "--protocol",
+        "quic",
+    ])
+    .is_err());
     assert_eq!(named.ingress_port, Some(34567));
     for args in [
         vec![

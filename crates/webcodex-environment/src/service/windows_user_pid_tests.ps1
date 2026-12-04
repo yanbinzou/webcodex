@@ -8,9 +8,9 @@ if ($parseErrors.Count -ne 0) { throw 'production task script does not parse' }
 $functions = @($syntax.FindAll({
     param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $node.Name -in @('Initialize-ActionArgv', 'Executable-PathMatches', 'Action-Matches', 'Read-ActionProcess', 'Wait-Started')
+        $node.Name -in @('Initialize-ActionArgv', 'Executable-PathMatches', 'Action-Matches', 'Read-ActionProcess', 'Wait-Started', 'Initialize-LimitedProcess', 'Read-LimitedProcess', 'Complete-ProcessView', 'Confirm-ProcessSid')
 }, $true))
-if ($functions.Count -ne 5) { throw 'action observation functions missing' }
+if ($functions.Count -ne 9) { throw 'action observation functions missing' }
 foreach ($definition in $functions) { . ([ScriptBlock]::Create($definition.Extent.Text)) }
 
 function Reset-Fixture {
@@ -227,5 +227,58 @@ Expect-Unverified 'mixed-path worker with different owner'
 $script:children[0].OwnerSid = $script:inputData.sid
 $script:children+=@($script:children[0].PSObject.Copy())
 Expect-Unverified 'ambiguous GUI worker'
+
+# CIM returns an empty image and command line to a non-elevated installer.
+# The limited-query reader supplies the same facts; a wrong or missing fact
+# still rejects the process. This stub never opens a real process.
+function Read-LimitedProcess($processId) {
+    if ($null -eq $script:limited) { return $null }
+    if ($script:limitedReads -gt 0 -and $script:limitedDrift) {
+        $drift = $script:limited.PSObject.Copy()
+        $drift.CreationDateUtc = $script:limited.CreationDateUtc.AddSeconds(1)
+        return $drift
+    }
+    $script:limitedReads += 1
+    if ([uint32]$processId -ne [uint32]$script:limited.ProcessId) { return $null }
+    return $script:limited
+}
+function Reset-Limited($image, $command, $sid, $birth, $processId) {
+    $script:limitedReads = 0
+    $script:limitedDrift = $false
+    $script:limited = [pscustomobject]@{
+        ProcessId = $processId
+        ExecutablePath = $image
+        CommandLine = $command
+        Sid = $sid
+        CreationDateUtc = $birth
+        HasCreationDate = $true
+    }
+}
+Reset-Fixture
+$script:processes[0].ExecutablePath = ''
+$script:processes[0].CommandLine = ''
+$script:processes[0].CreationDate = $null
+$script:processes[0].OwnerSid = $null
+Reset-Limited $script:inputData.program ('"' + $script:inputData.program + '" ' + $script:inputData.arguments) $script:inputData.sid ([DateTime]::Parse('2026-10-12T00:00:00Z').ToUniversalTime()) 4312
+if ((Read-ActionProcess $script:task).process_id -ne 4312) { throw 'limited query did not recover a censored action' }
+$script:limited.ExecutablePath = '\\?\' + $script:inputData.program
+$script:limited.CommandLine = '"' + $script:limited.ExecutablePath + '" ' + $script:inputData.arguments
+if ((Read-ActionProcess $script:task).process_id -ne 4312) { throw 'limited query rejected an extended image spelling' }
+$script:limited.CommandLine = '"' + $script:limited.ExecutablePath + '" --other'
+Expect-Unverified 'limited query with different argv'
+$script:limited.CommandLine = '"' + $script:limited.ExecutablePath + '" ' + $script:inputData.arguments
+$script:limited.Sid = 'S-1-5-21-99'
+Expect-Unverified 'limited query with different owner'
+$script:limited = $null
+Expect-Unverified 'limited query unavailable'
+Reset-Limited $script:inputData.program ('"' + $script:inputData.program + '" ' + $script:inputData.arguments) $script:inputData.sid ([DateTime]::Parse('2026-10-12T00:00:00Z').ToUniversalTime()) 4312
+$script:limitedDrift = $true
+Expect-Unverified 'limited query creation time changed'
+Reset-Fixture
+$script:processes[0].ExecutablePath = 'C:\other\webcodex-server.exe'
+$script:processes[0].CommandLine = ''
+Reset-Limited $script:inputData.program ('"' + $script:inputData.program + '" ' + $script:inputData.arguments) $script:inputData.sid ([DateTime]::Parse('2026-10-12T00:00:00Z').ToUniversalTime()) 4312
+Expect-Unverified 'limited query must not replace a contradictory image'
+$pathCases += 1
 Write-Output ("Windows user-task PID identity fixture passed; DOS path cases: " + $pathCases)
 exit 0

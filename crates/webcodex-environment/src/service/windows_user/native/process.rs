@@ -6,8 +6,8 @@ use std::mem::{size_of, size_of_val, transmute};
 use std::ptr::{null, null_mut};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, FILETIME,
-    HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+    CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER,
+    ERROR_NO_MORE_FILES, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Globalization::CompareStringOrdinal;
 use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
@@ -21,7 +21,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::SystemInformation::{ComputerNameNetBIOS, GetComputerNameExW};
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+    GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
     WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
 };
 use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
@@ -50,6 +50,10 @@ impl Drop for Local {
 pub(super) struct Process {
     handle: Handle,
     pid: u32,
+    // SYNCHRONIZE can be denied for a higher-integrity task while
+    // PROCESS_QUERY_LIMITED_INFORMATION still opens. The limited handle pins the
+    // process object, so GetExitCodeProcess cannot observe a reused PID.
+    synchronize: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -85,25 +89,48 @@ impl Process {
         if pid == 0 {
             return None;
         }
-        let handle = unsafe {
+        let combined = unsafe {
             OpenProcess(
                 PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
                 0,
                 pid,
             )
         };
-        if handle.is_null() {
+        if !combined.is_null() {
+            return Some(Self {
+                handle: Handle(combined),
+                pid,
+                synchronize: true,
+            });
+        }
+        // A medium-integrity installer cannot always synchronize a high-integrity
+        // task process. Limited query still pins that exact process object.
+        if unsafe { GetLastError() } != ERROR_ACCESS_DENIED {
+            return None;
+        }
+        let limited = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if limited.is_null() {
             None
         } else {
             Some(Self {
-                handle: Handle(handle),
+                handle: Handle(limited),
                 pid,
+                synchronize: false,
             })
         }
     }
 
     pub(super) fn is_alive(&self) -> bool {
-        unsafe { WaitForSingleObject(self.handle.0, 0) == WAIT_TIMEOUT }
+        if self.synchronize {
+            return unsafe { WaitForSingleObject(self.handle.0, 0) == WAIT_TIMEOUT };
+        }
+        let mut code = 0u32;
+        if unsafe { GetExitCodeProcess(self.handle.0, &mut code) } == 0 {
+            return false;
+        }
+        // STILL_ACTIVE. A real exit code of 259 stays unconfirmed until the
+        // deadline; the held handle still cannot be a reused PID.
+        code == 259
     }
 
     pub(super) fn read(&self) -> Option<Observation> {

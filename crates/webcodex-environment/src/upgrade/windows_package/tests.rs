@@ -500,6 +500,74 @@ fn backup_corruption_blocks_restoration_without_overwriting_installed_files() {
     }
 }
 
+#[test]
+fn windows_verbatim_prefix_matches_only_the_same_literal_absolute_path() {
+    let plain = Path::new(r"D:\WebCodex Desktop\webcodex-runtime\webcodex.exe");
+    let verbatim = Path::new(r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex.exe");
+    let temp_plain = Path::new(
+        r"C:\Users\RUNNER~1\AppData\Local\Temp\.tmpAbCd12\installed\webcodex-runtime\webcodex.exe",
+    );
+    let temp_verbatim = Path::new(
+        r"\\?\C:\Users\RUNNER~1\AppData\Local\Temp\.tmpAbCd12\installed\webcodex-runtime\webcodex.exe",
+    );
+    assert!(windows_install_paths_equivalent(temp_plain, temp_verbatim));
+    assert!(windows_install_paths_equivalent(
+        Path::new(r"D:\WebCodex Desktop\webcodex-runtime\webcodex.exe"),
+        Path::new(r"\\?\D:/WebCodex Desktop/webcodex-runtime/webcodex.exe"),
+    ));
+    assert!(windows_install_paths_equivalent(plain, verbatim));
+    assert!(windows_install_paths_equivalent(verbatim, plain));
+    assert!(windows_install_paths_equivalent(verbatim, verbatim));
+    let server = Path::new(r"D:\WebCodex Desktop\webcodex-runtime\webcodex-server.exe");
+    let runner = Path::new(r"D:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe");
+    let mut recorded = BTreeMap::from([
+        ("webcodex".into(), verbatim.to_path_buf()),
+        (
+            "webcodex-server".into(),
+            PathBuf::from(r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex-server.exe"),
+        ),
+        (
+            "webcodex-runner".into(),
+            PathBuf::from(r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe"),
+        ),
+    ]);
+    let installed = BTreeMap::from([
+        ("webcodex".into(), plain.to_path_buf()),
+        ("webcodex-server".into(), server.to_path_buf()),
+        ("webcodex-runner".into(), runner.to_path_buf()),
+    ]);
+    assert!(path_maps_equivalent(&recorded, &installed));
+    assert!(windows_install_paths_equivalent(
+        Path::new(r"\\?\D:\WebCodex Desktop\webcodex-runtime"),
+        Path::new(r"D:\WebCodex Desktop\webcodex-runtime"),
+    ));
+    recorded.insert(
+        "webcodex-runner".into(),
+        PathBuf::from(r"\\?\E:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe"),
+    );
+    assert!(!path_maps_equivalent(&recorded, &installed));
+    for other in [
+        r"\\?\D:\WebCodex Desktop\webcodex-runtime\..\webcodex-runtime\webcodex.exe",
+        r"\\.\D:\WebCodex Desktop\webcodex-runtime\webcodex.exe",
+        r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex.exe ",
+        r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex.exe:stream",
+        r"D:\WebCodex Desktop\webcodex-runtime\other.exe",
+    ] {
+        assert!(
+            !windows_install_paths_equivalent(plain, Path::new(other)),
+            "{other}"
+        );
+    }
+    assert!(windows_install_paths_equivalent(
+        Path::new(r"\\server\share\webcodex-runtime\webcodex.exe"),
+        Path::new(r"\\?\UNC\server\share\webcodex-runtime\webcodex.exe"),
+    ));
+    assert!(!windows_install_paths_equivalent(
+        plain,
+        Path::new(r"\\?\UNC\server\share\webcodex-runtime\webcodex.exe"),
+    ));
+}
+
 #[tokio::test]
 async fn environment_owner_path_is_preserved_and_package_coordinator_cannot_adopt_it() {
     let f = Fixture::new(InstallationKind::Legacy);

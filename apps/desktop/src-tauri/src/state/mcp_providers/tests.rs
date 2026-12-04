@@ -393,6 +393,7 @@ async fn tunnel_configuration_edit_does_not_change_runner_generation_or_mcp_desi
             autostart: true,
             host_mode: webcodex_environment::TunnelHostMode::Standalone,
             expected_revision: None,
+            transport_protocol: None,
         })
         .await
         .unwrap();
@@ -409,6 +410,7 @@ async fn tunnel_configuration_edit_does_not_change_runner_generation_or_mcp_desi
         autostart: true,
         host_mode: webcodex_environment::TunnelHostMode::Standalone,
         expected_revision: Some(connection.revision),
+        transport_protocol: None,
     })
     .await
     .unwrap();

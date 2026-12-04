@@ -31,6 +31,7 @@ fn records(store: &EnvironmentStore, names: &[&str]) {
             runtime_revision: 1,
             installed: false,
             started: false,
+            transport_protocol: CloudflareTransportProtocol::Auto,
         })
         .collect();
     store.write_json("tunnel.json", &values).unwrap();
@@ -165,6 +166,7 @@ fn duplicate_tunnel_identity_across_standalone_and_embedded_owners_fails_closed(
             runtime_revision: 1,
             installed: false,
             started: false,
+            transport_protocol: CloudflareTransportProtocol::Auto,
         },
         TunnelRecord {
             oauth_dynamic_registration_enabled: false,
@@ -178,6 +180,7 @@ fn duplicate_tunnel_identity_across_standalone_and_embedded_owners_fails_closed(
             runtime_revision: 1,
             installed: false,
             started: false,
+            transport_protocol: CloudflareTransportProtocol::Auto,
         },
     ];
     store.write_json("tunnel.json", &records).unwrap();

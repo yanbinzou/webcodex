@@ -131,12 +131,17 @@ fn managed_desktop_target(binaries: &RuntimeBinaries) -> Option<PathBuf> {
     // Linux .desktop entries, NSIS metadata, and OS launcher registrations
     // belong to the package manager's installation transaction.
     let runtime = binaries.cli.parent()?;
-    if binaries.cli != runtime.join(format!("webcodex{}", std::env::consts::EXE_SUFFIX))
-        || binaries.server
-            != runtime.join(format!("webcodex-server{}", std::env::consts::EXE_SUFFIX))
-        || binaries.runner
-            != runtime.join(format!("webcodex-runner{}", std::env::consts::EXE_SUFFIX))
-    {
+    let suffix = std::env::consts::EXE_SUFFIX;
+    if !windows_package::windows_install_paths_equivalent(
+        &binaries.cli,
+        &runtime.join(format!("webcodex{suffix}")),
+    ) || !windows_package::windows_install_paths_equivalent(
+        &binaries.server,
+        &runtime.join(format!("webcodex-server{suffix}")),
+    ) || !windows_package::windows_install_paths_equivalent(
+        &binaries.runner,
+        &runtime.join(format!("webcodex-runner{suffix}")),
+    ) {
         return None;
     }
     #[cfg(target_os = "linux")]
@@ -286,6 +291,93 @@ fn prepared_receipt(root: &Path, journal: &UpgradeJournal) -> PreparedInstallati
     }
 }
 
+/// Windows `fs::canonicalize` stores `\\?\` (or `\\?\UNC\`) on an otherwise
+/// canonical path. Installer arguments and `environment.json` can differ by
+/// only that prefix. `.`, `..`, device paths and a different directory stay
+/// distinct; this does not resolve links.
+fn installation_paths_equivalent(left: &Path, right: &Path) -> bool {
+    installation_paths_equivalent_for(left, right, cfg!(windows))
+}
+
+fn installation_paths_equivalent_for(left: &Path, right: &Path, windows_spelling: bool) -> bool {
+    if windows_spelling {
+        windows_package::windows_literal_paths_equivalent(left, right)
+    } else {
+        left == right
+    }
+}
+
+fn installation_path_maps_equivalent(
+    left: &BTreeMap<String, PathBuf>,
+    right: &BTreeMap<String, PathBuf>,
+    windows_spelling: bool,
+) -> bool {
+    left.len() == right.len()
+        && left.iter().all(|(name, path)| {
+            right.get(name).is_some_and(|other| {
+                installation_paths_equivalent_for(path, other, windows_spelling)
+            })
+        })
+}
+
+fn prepared_receipt_matches(
+    receipt: &PreparedInstallationReceipt,
+    expected: &PreparedInstallationReceipt,
+) -> bool {
+    prepared_receipt_matches_for(receipt, expected, cfg!(windows))
+}
+
+fn prepared_receipt_matches_for(
+    receipt: &PreparedInstallationReceipt,
+    expected: &PreparedInstallationReceipt,
+    windows_spelling: bool,
+) -> bool {
+    receipt.package_flavor == expected.package_flavor
+        && receipt.installer_target == expected.installer_target
+        && receipt.schema_version == expected.schema_version
+        && receipt.operation_id == expected.operation_id
+        && receipt.environment_id == expected.environment_id
+        && installation_paths_equivalent_for(
+            &receipt.environment_dir,
+            &expected.environment_dir,
+            windows_spelling,
+        )
+        && receipt.owner_identity == expected.owner_identity
+        && receipt.manifest_sha256 == expected.manifest_sha256
+        && installation_path_maps_equivalent(&receipt.targets, &expected.targets, windows_spelling)
+        && match (&receipt.desktop_target, &expected.desktop_target) {
+            (Some(left), Some(right)) => {
+                installation_paths_equivalent_for(left, right, windows_spelling)
+            }
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+fn environment_root_is_canonical(root: &Path) -> SetupResultValue<bool> {
+    let canonical = root.canonicalize().map_err(|_| SetupDiagnostic::io())?;
+    Ok(installation_paths_equivalent(&canonical, root))
+}
+
+fn recorded_desktop_target_matches(binaries: &RuntimeBinaries, recorded: &Path) -> bool {
+    managed_desktop_target(binaries)
+        .is_some_and(|target| installation_paths_equivalent(&target, recorded))
+}
+
+fn restore_program_paths_match(item: &ProgramBackup, installed: &Path, backup: &Path) -> bool {
+    restore_program_paths_match_for(item, installed, backup, cfg!(windows))
+}
+
+fn restore_program_paths_match_for(
+    item: &ProgramBackup,
+    installed: &Path,
+    backup: &Path,
+    windows_spelling: bool,
+) -> bool {
+    installation_paths_equivalent_for(&item.target, installed, windows_spelling)
+        && installation_paths_equivalent_for(&item.backup, backup, windows_spelling)
+}
+
 fn write_prepared_receipt(
     store: &EnvironmentStore,
     journal: &UpgradeJournal,
@@ -327,7 +419,7 @@ fn verify_service_inventory(journal: &UpgradeJournal) -> SetupResultValue<()> {
         } else {
             spec.config_identity == journal.record.environment_id
         };
-        if !identity_matches || spec.program != *expected_program {
+        if !identity_matches || !installation_paths_equivalent(&spec.program, expected_program) {
             return Err(error(
                 "upgrade_service_inventory",
                 "A saved service differs from the installed environment",
@@ -399,14 +491,36 @@ pub async fn verify_prepared_installation(
     receipt_path: &Path,
     candidate_dir: &Path,
 ) -> SetupResultValue<PreparedInstallationReceipt> {
-    verify_prepared_installation_for(receipt_path, candidate_dir, PackageInspection::Installed)
-        .await
+    verify_prepared_installation_for(
+        receipt_path,
+        candidate_dir,
+        PackageInspection::Installed,
+        false,
+    )
+    .await
+}
+
+/// The feature-built Preview CLI may verify its own prepared Environment
+/// transaction. A published journal still has to pass the HTTPS check, and
+/// this entry refuses to treat a Preview as published provenance.
+pub async fn verify_prepared_local_preview(
+    receipt_path: &Path,
+    candidate_dir: &Path,
+) -> SetupResultValue<PreparedInstallationReceipt> {
+    verify_prepared_installation_for(
+        receipt_path,
+        candidate_dir,
+        PackageInspection::Installed,
+        true,
+    )
+    .await
 }
 
 pub(crate) async fn verify_prepared_installation_for(
     receipt_path: &Path,
     candidate_dir: &Path,
     inspection: PackageInspection,
+    local_preview: bool,
 ) -> SetupResultValue<PreparedInstallationReceipt> {
     if !receipt_path.is_absolute()
         || receipt_path.file_name().and_then(|name| name.to_str()) != Some(PREPARED_RECEIPT)
@@ -417,7 +531,10 @@ pub(crate) async fn verify_prepared_installation_for(
         ));
     }
     let root = receipt_path.parent().ok_or_else(SetupDiagnostic::io)?;
-    if root.canonicalize().map_err(|_| SetupDiagnostic::io())? != root {
+    // The supplied directory must already be the canonical directory.
+    // Windows adds `\\?\` in `canonicalize`; that prefix alone is not a
+    // different directory. Symlinks, reparse points, `.` and `..` still fail.
+    if !environment_root_is_canonical(root)? {
         return Err(error(
             "upgrade_receipt",
             "The prepared environment directory must be canonical",
@@ -431,7 +548,7 @@ pub(crate) async fn verify_prepared_installation_for(
         )
     })?;
     if receipt.schema_version != receipt.package_flavor.source_schema()
-        || receipt.environment_dir != root
+        || !installation_paths_equivalent(&receipt.environment_dir, root)
         || receipt.operation_id.is_empty()
         || receipt.environment_id.is_empty()
     {
@@ -461,9 +578,12 @@ pub(crate) async fn verify_prepared_installation_for(
             "The prepared installation differs from the saved environment",
         ));
     }
+    if local_preview {
+        admit_local_preview_candidate(&journal.candidate)?;
+    }
     if journal.phase != Phase::SnapshotReady
-        || !journal.candidate.provenance_verified
-        || receipt != prepared_receipt(root, &journal)
+        || (!local_preview && !journal.candidate.provenance_verified)
+        || !prepared_receipt_matches(&receipt, &prepared_receipt(root, &journal))
     {
         return Err(error(
             "upgrade_receipt",
@@ -471,6 +591,9 @@ pub(crate) async fn verify_prepared_installation_for(
         ));
     }
     let candidate = verify_upgrade_candidate(candidate_dir)?;
+    if local_preview {
+        admit_local_preview_candidate(&candidate)?;
+    }
     if candidate.manifest_sha256 != receipt.manifest_sha256 {
         return Err(error(
             "upgrade_receipt",
@@ -486,14 +609,15 @@ pub(crate) async fn verify_prepared_installation_for(
         inspection,
     )?;
     package::verify_candidate_target(receipt.package_flavor, installed, receipt.installer_target)?;
-    verify_published_provenance(&candidate).await?;
+    if !local_preview {
+        verify_published_provenance(&candidate).await?;
+    }
     // The user-side prepare already ran the bounded metadata probe. Elevated
     // installer verification must never execute a candidate as administrator.
     verify_candidate_executable_headers(&candidate)?;
     verify_service_inventory(&journal)?;
     if let Some(desktop) = &journal.desktop {
-        if managed_desktop_target(&journal.record.request.binaries).as_ref()
-            != Some(&desktop.target)
+        if !recorded_desktop_target_matches(&journal.record.request.binaries, &desktop.target)
             || desktop_installed_hash(&desktop.backup)? != desktop.sha256
             || desktop_installed_hash(&desktop.target)? != desktop.sha256
             || desktop_directory_modes_hash(&desktop.backup)? != desktop.directory_modes_sha256
@@ -1327,6 +1451,17 @@ pub(crate) fn local_preview_candidate(candidate: &UpgradeCandidate) -> bool {
         && !candidate.provenance_verified
 }
 
+fn admit_local_preview_candidate(candidate: &UpgradeCandidate) -> SetupResultValue<()> {
+    if local_preview_candidate(candidate) {
+        Ok(())
+    } else {
+        Err(error(
+            "candidate_provenance",
+            "Local Preview requires an explicitly feature-built Windows CLI and a local-preview manifest",
+        ))
+    }
+}
+
 /// Proves that reinstalling this published package would not replace any
 /// managed program byte. This is read-only and never infers an EnvironmentStore.
 pub async fn verify_same_installed_package(
@@ -1337,11 +1472,7 @@ pub async fn verify_same_installed_package(
     let candidate = verify_upgrade_candidate(candidate_dir)?;
     verify_published_provenance(&candidate).await?;
     verify_candidate_executable_headers(&candidate)?;
-    if !expected_runtime_dir.is_absolute()
-        || expected_runtime_dir
-            .canonicalize()
-            .map_err(|_| SetupDiagnostic::io())?
-            != expected_runtime_dir
+    if !expected_runtime_dir.is_absolute() || !environment_root_is_canonical(expected_runtime_dir)?
     {
         return Err(error(
             "installer_targets",
@@ -1530,7 +1661,7 @@ impl NativeEnvironment {
         store: &EnvironmentStore,
         candidate_dir: &Path,
     ) -> SetupResultValue<UpgradePreflight> {
-        self.upgrade_preflight_with_options(store, candidate_dir, false)
+        self.upgrade_preflight_with_options(store, candidate_dir, false, false)
             .await
     }
     /// Explicit development testing; never represented as verified release provenance.
@@ -1539,7 +1670,17 @@ impl NativeEnvironment {
         store: &EnvironmentStore,
         candidate_dir: &Path,
     ) -> SetupResultValue<UpgradePreflight> {
-        self.upgrade_preflight_with_options(store, candidate_dir, true)
+        self.upgrade_preflight_with_options(store, candidate_dir, true, false)
+            .await
+    }
+    /// Offline Preview of an existing Environment. The candidate stays unverified
+    /// against GitHub and cannot be a published release manifest.
+    pub async fn upgrade_preflight_local_preview(
+        &self,
+        store: &EnvironmentStore,
+        candidate_dir: &Path,
+    ) -> SetupResultValue<UpgradePreflight> {
+        self.upgrade_preflight_with_options(store, candidate_dir, false, true)
             .await
     }
     async fn upgrade_preflight_with_options(
@@ -1547,9 +1688,12 @@ impl NativeEnvironment {
         store: &EnvironmentStore,
         candidate_dir: &Path,
         development_build: bool,
+        local_preview: bool,
     ) -> SetupResultValue<UpgradePreflight> {
         let mut candidate = verify_upgrade_candidate(candidate_dir)?;
-        if !development_build {
+        if local_preview {
+            admit_local_preview_candidate(&candidate)?;
+        } else if !development_build {
             verify_published_provenance(&candidate).await?;
             candidate.provenance_verified = true;
         }
@@ -1604,7 +1748,7 @@ impl NativeEnvironment {
         store: &EnvironmentStore,
         candidate_dir: &Path,
     ) -> SetupResultValue<UpgradePreflight> {
-        self.upgrade_prepare_with_options(store, candidate_dir, false, None, None)
+        self.upgrade_prepare_with_options(store, candidate_dir, false, false, None, None)
             .await
     }
     pub async fn upgrade_prepare_development(
@@ -1612,7 +1756,17 @@ impl NativeEnvironment {
         store: &EnvironmentStore,
         candidate_dir: &Path,
     ) -> SetupResultValue<UpgradePreflight> {
-        self.upgrade_prepare_with_options(store, candidate_dir, true, None, None)
+        self.upgrade_prepare_with_options(store, candidate_dir, true, false, None, None)
+            .await
+    }
+    /// Prepare the Environment transaction for an offline Preview, including the
+    /// existing service stop. The journal is not marked as published provenance.
+    pub async fn upgrade_prepare_local_preview(
+        &self,
+        store: &EnvironmentStore,
+        candidate_dir: &Path,
+    ) -> SetupResultValue<UpgradePreflight> {
+        self.upgrade_prepare_with_options(store, candidate_dir, false, true, None, None)
             .await
     }
     /// Prepare only the environment/candidate/operation selected by the caller.
@@ -1623,7 +1777,7 @@ impl NativeEnvironment {
         candidate_dir: &Path,
         target: &UpgradeTarget,
     ) -> SetupResultValue<UpgradePreflight> {
-        self.upgrade_prepare_with_options(store, candidate_dir, false, Some(target), None)
+        self.upgrade_prepare_with_options(store, candidate_dir, false, false, Some(target), None)
             .await
     }
     /// Capture the operation created/resumed by this prepare while its Core
@@ -1639,6 +1793,7 @@ impl NativeEnvironment {
             .upgrade_prepare_with_options(
                 store,
                 candidate_dir,
+                false,
                 false,
                 Some(target),
                 Some(&mut receipt),
@@ -1659,6 +1814,7 @@ impl NativeEnvironment {
         store: &EnvironmentStore,
         candidate_dir: &Path,
         development_build: bool,
+        local_preview: bool,
         target: Option<&UpgradeTarget>,
         mut capture: Option<&mut Option<PreparedInstallationReceipt>>,
     ) -> SetupResultValue<UpgradePreflight> {
@@ -1685,7 +1841,9 @@ impl NativeEnvironment {
                 Some(&candidate.manifest_sha256),
             )?;
         }
-        if !development_build {
+        if local_preview {
+            admit_local_preview_candidate(&candidate)?;
+        } else if !development_build {
             verify_published_provenance(&candidate).await?;
             candidate.provenance_verified = true;
         }
@@ -1745,7 +1903,12 @@ impl NativeEnvironment {
             previous
         } else {
             let checked = self
-                .upgrade_preflight_with_options(store, candidate_dir, development_build)
+                .upgrade_preflight_with_options(
+                    store,
+                    candidate_dir,
+                    development_build,
+                    local_preview,
+                )
                 .await?;
             if !checked.ready {
                 return Err(checked.diagnostics[0].clone());
@@ -2654,9 +2817,8 @@ pub(crate) fn restore_programs_from_journal(
                     "A saved program is missing",
                 )
             })?;
-        if item.target != *target
-            || item.backup != backup_dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
-        {
+        let backup = backup_dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        if !restore_program_paths_match(item, target, &backup) {
             return Err(error(
                 "upgrade_restore_authorization",
                 "A restore path differs from the installed runtime",
@@ -2684,14 +2846,13 @@ pub(crate) fn restore_programs_from_journal(
         }
     }
     if let Some(desktop) = &journal.desktop {
-        if managed_desktop_target(&journal.record.request.binaries).as_ref()
-            != Some(&desktop.target)
-            || desktop.backup
-                != backup_dir.join(if cfg!(target_os = "macos") {
-                    "desktop.app"
-                } else {
-                    "desktop"
-                })
+        let backup = backup_dir.join(if cfg!(target_os = "macos") {
+            "desktop.app"
+        } else {
+            "desktop"
+        });
+        if !recorded_desktop_target_matches(&journal.record.request.binaries, &desktop.target)
+            || !installation_paths_equivalent(&desktop.backup, &backup)
         {
             return Err(error(
                 "upgrade_restore_authorization",
@@ -3359,6 +3520,241 @@ mod tests {
         );
         journal.operation_id = uuid::Uuid::new_v4().to_string();
         assert_ne!(receipt, prepared_receipt(root, &journal));
+    }
+
+    fn windows_program(name: &str, target: &str) -> ProgramBackup {
+        ProgramBackup {
+            target: PathBuf::from(target),
+            backup: PathBuf::from(format!(
+                r"\\?\D:\WebCodex Data\upgrade-backups\op\{name}.exe"
+            )),
+            sha256: "ab".into(),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn prepared_receipt_accepts_windows_verbatim_prefix_and_rejects_jumps() {
+        let verbatim_root = Path::new(r"\\?\D:\WebCodex Data\environment");
+        let plain_root = Path::new(r"D:\WebCodex Data\environment");
+        let mut journal = fixture(verbatim_root, Phase::SnapshotReady);
+        journal.programs = vec![
+            windows_program(
+                "webcodex",
+                r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex.exe",
+            ),
+            windows_program(
+                "webcodex-server",
+                r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex-server.exe",
+            ),
+            windows_program(
+                "webcodex-runner",
+                r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe",
+            ),
+        ];
+        journal.desktop = Some(DesktopBackup {
+            target: PathBuf::from(r"\\?\D:\WebCodex Desktop\WebCodex.exe"),
+            backup: PathBuf::from(r"\\?\D:\WebCodex Data\upgrade-backups\op\desktop"),
+            sha256: "cd".into(),
+            directory_modes_sha256: String::new(),
+        });
+        let stored = prepared_receipt(verbatim_root, &journal);
+        journal.programs[0].target =
+            PathBuf::from(r"D:\WebCodex Desktop\webcodex-runtime\webcodex.exe");
+        journal.programs[1].target =
+            PathBuf::from(r"D:\WebCodex Desktop\webcodex-runtime\webcodex-server.exe");
+        journal.programs[2].target =
+            PathBuf::from(r"D:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe");
+        journal.desktop.as_mut().unwrap().target =
+            PathBuf::from(r"D:\WebCodex Desktop\WebCodex.exe");
+        let supplied = prepared_receipt(plain_root, &journal);
+        assert_ne!(stored, supplied);
+        assert!(prepared_receipt_matches_for(&stored, &supplied, true));
+        assert!(!prepared_receipt_matches_for(&stored, &supplied, false));
+        if cfg!(windows) {
+            assert!(prepared_receipt_matches(&stored, &supplied));
+        } else {
+            assert!(!prepared_receipt_matches(&stored, &supplied));
+        }
+        assert!(installation_paths_equivalent_for(
+            Path::new(r"\\?\D:\WebCodex Data\environment"),
+            Path::new(r"D:\WebCodex Data\environment"),
+            true,
+        ));
+        for rejected in [
+            r"D:\WebCodex Data\environment\..\environment",
+            r"D:\WebCodex Data\environment\.",
+            r"\\?\D:\WebCodex Data\environment\..\environment",
+            r"\\.\D:\WebCodex Data\environment",
+            r"E:\WebCodex Data\environment",
+            r"D:\WebCodex Data\environment\",
+        ] {
+            assert!(
+                !installation_paths_equivalent_for(verbatim_root, Path::new(rejected), true),
+                "{rejected}"
+            );
+        }
+        let mut jumped = supplied.clone();
+        jumped.environment_dir = PathBuf::from(r"D:\WebCodex Data\environment\..\environment");
+        assert!(!prepared_receipt_matches_for(&stored, &jumped, true));
+        let mut other_desktop = supplied.clone();
+        other_desktop.desktop_target = Some(PathBuf::from(r"D:\Other\WebCodex.exe"));
+        assert!(!prepared_receipt_matches_for(&stored, &other_desktop, true));
+        let mut device = supplied.clone();
+        device.targets.insert(
+            "webcodex".into(),
+            PathBuf::from(r"\\.\D:\WebCodex Desktop\webcodex-runtime\webcodex.exe"),
+        );
+        assert!(!prepared_receipt_matches_for(&stored, &device, true));
+    }
+
+    #[test]
+    fn environment_root_rejects_symlink_dot_and_parent_directory() {
+        let directory = crate::test_tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        assert!(environment_root_is_canonical(&root).unwrap());
+        #[cfg(windows)]
+        {
+            let text = root.to_str().unwrap();
+            let plain = text
+                .strip_prefix(r"\\?\UNC\")
+                .map(|rest| format!(r"\\{rest}"))
+                .or_else(|| text.strip_prefix(r"\\?\").map(str::to_string))
+                .unwrap_or_else(|| text.to_string());
+            assert_ne!(plain, text);
+            assert!(environment_root_is_canonical(Path::new(&plain)).unwrap());
+        }
+        std::fs::create_dir(root.join("child")).unwrap();
+        assert!(!environment_root_is_canonical(&root.join("child").join("..")).unwrap());
+        // `Path` equality ignores a `.` component, so the host check cannot
+        // see it. The Windows literal comparison still rejects that spelling.
+        assert!(!windows_package::windows_literal_paths_equivalent(
+            Path::new(r"\\?\D:\WebCodex Data\environment"),
+            Path::new(r"D:\WebCodex Data\environment\."),
+        ));
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            std::os::unix::fs::symlink(root.join("child"), &link).unwrap();
+            assert!(!environment_root_is_canonical(&link).unwrap());
+        }
+    }
+
+    #[test]
+    fn verbatim_environment_and_plain_cli_paths_pass_verify_and_rollback() {
+        let plain_root = Path::new(r"D:\WebCodex Data\environment");
+        let verbatim_root = Path::new(r"\\?\D:\WebCodex Data\environment");
+        let plain_runtime = r"D:\WebCodex Desktop\webcodex-runtime";
+        let verbatim_runtime = r"\\?\D:\WebCodex Desktop\webcodex-runtime";
+        let mut journal = fixture(verbatim_root, Phase::SnapshotReady);
+        journal.candidate.source_workflow_ref = "webcodex/local-preview".into();
+        journal.candidate.source_workflow_run_id = 0;
+        journal.candidate.provenance_verified = false;
+        journal.record.request.binaries = RuntimeBinaries {
+            cli: PathBuf::from(format!(r"{verbatim_runtime}\webcodex.exe")),
+            server: PathBuf::from(format!(r"{verbatim_runtime}\webcodex-server.exe")),
+            runner: PathBuf::from(format!(r"{verbatim_runtime}\webcodex-runner.exe")),
+        };
+        journal.programs = ["webcodex", "webcodex-server", "webcodex-runner"]
+            .into_iter()
+            .map(|name| ProgramBackup {
+                target: PathBuf::from(format!(r"{verbatim_runtime}\{name}.exe")),
+                backup: PathBuf::from(format!(
+                    r"{plain}\upgrade-backups\op\{name}.exe",
+                    plain = plain_root.display()
+                )),
+                sha256: "ab".into(),
+                name: name.into(),
+            })
+            .collect();
+        journal.desktop = Some(DesktopBackup {
+            target: PathBuf::from(r"\\?\D:\WebCodex Desktop\WebCodex.exe"),
+            backup: PathBuf::from(format!(
+                r"{}\upgrade-backups\op\desktop",
+                plain_root.display()
+            )),
+            sha256: "cd".into(),
+            directory_modes_sha256: String::new(),
+        });
+        let stored = prepared_receipt(verbatim_root, &journal);
+        let supplied = prepared_receipt(plain_root, &journal);
+        assert!(prepared_receipt_matches_for(&stored, &supplied, true));
+        for name in ["webcodex", "webcodex-server", "webcodex-runner"] {
+            assert!(windows_package::windows_literal_paths_equivalent(
+                Path::new(&format!(r"{plain_runtime}\{name}.exe")),
+                &stored.targets[name],
+            ));
+            let item = journal
+                .programs
+                .iter()
+                .find(|item| item.name == name)
+                .unwrap();
+            assert!(restore_program_paths_match_for(
+                item,
+                Path::new(&format!(r"{plain_runtime}\{name}.exe")),
+                Path::new(&format!(
+                    r"{}\upgrade-backups\op\{name}.exe",
+                    plain_root.display()
+                )),
+                true,
+            ));
+            assert!(!restore_program_paths_match_for(
+                item,
+                Path::new(&format!(r"{plain_runtime}\..\{name}.exe")),
+                Path::new(&format!(
+                    r"{}\upgrade-backups\op\{name}.exe",
+                    plain_root.display()
+                )),
+                true,
+            ));
+        }
+        let desktop = stored.desktop_target.clone().unwrap();
+        assert!(windows_package::windows_literal_paths_equivalent(
+            Path::new(r"D:\WebCodex Desktop\WebCodex.exe"),
+            &desktop,
+        ));
+        assert!(installation_paths_equivalent_for(
+            &journal.record.request.binaries.cli,
+            Path::new(&format!(r"{plain_runtime}\webcodex.exe")),
+            true,
+        ));
+        assert!(!local_preview_candidate(&journal.candidate) || cfg!(windows));
+        assert!(!journal.candidate.provenance_verified);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recorded_desktop_target_accepts_verbatim_prefix_only() {
+        let binaries = RuntimeBinaries {
+            cli: PathBuf::from(r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex.exe"),
+            server: PathBuf::from(r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex-server.exe"),
+            runner: PathBuf::from(r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe"),
+        };
+        assert!(recorded_desktop_target_matches(
+            &binaries,
+            Path::new(r"D:\WebCodex Desktop\WebCodex.exe"),
+        ));
+        assert!(recorded_desktop_target_matches(
+            &binaries,
+            Path::new(r"\\?\D:\WebCodex Desktop\WebCodex.exe"),
+        ));
+        assert!(!recorded_desktop_target_matches(
+            &binaries,
+            Path::new(r"D:\WebCodex Desktop\..\WebCodex Desktop\WebCodex.exe"),
+        ));
+        assert!(!recorded_desktop_target_matches(
+            &binaries,
+            Path::new(r"\\.\D:\WebCodex Desktop\WebCodex.exe"),
+        ));
+        let plain = RuntimeBinaries {
+            cli: PathBuf::from(r"D:\WebCodex Desktop\webcodex-runtime\webcodex.exe"),
+            server: PathBuf::from(r"D:\WebCodex Desktop\webcodex-runtime\webcodex-server.exe"),
+            runner: PathBuf::from(r"D:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe"),
+        };
+        assert!(recorded_desktop_target_matches(
+            &plain,
+            Path::new(r"\\?\D:\WebCodex Desktop\WebCodex.exe"),
+        ));
     }
 
     #[test]

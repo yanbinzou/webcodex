@@ -113,40 +113,135 @@ pub(crate) fn normalize_oauth_scopes(
     Ok(normalized.join(" "))
 }
 
-/// For DCR clients, an OAuth host may send every scope from authorization-server
-/// discovery, even though the newly registered client has a narrower ceiling.
-/// OAuth 2.0 permits a narrower grant and requires the actual scopes in the
-/// token response. Never promote the client's stored allow-list or authority.
-/// Manually provisioned clients retain strict scope matching.
+/// Permissions a Cloudflare public ingress can grant. `account:manage` and
+/// `admin` stay off this entry even when the global registry contains them.
+pub(crate) fn oauth_public_ingress_permission_scopes() -> Vec<&'static str> {
+    oauth_scopes_supported()
+        .iter()
+        .copied()
+        .filter(|scope| !matches!(*scope, "admin" | "account:manage"))
+        .collect()
+}
+
+pub(crate) fn oauth_public_ingress_discovery_scopes() -> Vec<&'static str> {
+    let mut scopes = oauth_public_ingress_permission_scopes();
+    scopes.push(OAUTH_OFFLINE_ACCESS_SCOPE);
+    scopes
+}
+
+/// Only canonical scope names are safe to write. Credentials, headers and
+/// arbitrary request text never match this allow-list.
+pub(crate) fn diagnostic_scope(scope: &str) -> Option<&str> {
+    (scope == OAUTH_OFFLINE_ACCESS_SCOPE
+        || scope == "admin"
+        || oauth_scopes_supported().contains(&scope))
+    .then_some(scope)
+}
+
+pub(crate) fn oauth_failure_line(
+    stage: &str,
+    error_code: &str,
+    client_kind: &str,
+    requested: Option<&str>,
+    trace_id: &str,
+) -> String {
+    let rejected = requested
+        .unwrap_or("")
+        .split_ascii_whitespace()
+        .filter_map(diagnostic_scope)
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "stage={stage} error={error_code} client={client_kind} rejected_scopes={rejected} trace={trace_id}"
+    )
+}
+
+pub(crate) fn record_oauth_failure(
+    stage: &'static str,
+    error_code: &'static str,
+    client_kind: &'static str,
+    requested: Option<&str>,
+) {
+    let trace_id = uuid::Uuid::new_v4().simple().to_string();
+    tracing::warn!(
+        target: "webcodex_oauth",
+        "{}",
+        oauth_failure_line(stage, error_code, client_kind, requested, &trace_id)
+    );
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OauthGrant {
+    pub granted: String,
+    pub rejected: Vec<String>,
+}
+
+/// `requested ∩ allow_list ∩ entry ceiling`, plus `offline_access` when asked.
+/// Unknown tokens fail closed. A request that keeps no WebCodex permission does
+/// not fall back to the client's full allow-list. Public ingress also drops
+/// `account:manage` and `admin` even if a stored allow-list still names them.
+pub(crate) fn narrow_oauth_grant(
+    requested: Option<&str>,
+    allow_list: &str,
+    public_ingress: bool,
+) -> Result<OauthGrant, OAuthAuthorizeError> {
+    let allowed: std::collections::HashSet<&str> = allow_list.split_ascii_whitespace().collect();
+    let denied = public_ingress;
+    let raw = requested.filter(|value| value.split_ascii_whitespace().next().is_some());
+    let mut rejected = Vec::new();
+    let selected: Vec<&str> = if let Some(raw) = raw {
+        let mut kept = Vec::new();
+        for scope in raw.split_ascii_whitespace() {
+            if scope != OAUTH_OFFLINE_ACCESS_SCOPE && !oauth_scopes_supported().contains(&scope) {
+                return Err(OAuthAuthorizeError::InvalidScope("invalid scope"));
+            }
+            let blocked = scope != OAUTH_OFFLINE_ACCESS_SCOPE
+                && (denied && matches!(scope, "admin" | "account:manage")
+                    || !allowed.contains(scope));
+            if blocked {
+                if let Some(safe) = diagnostic_scope(scope) {
+                    if !rejected.iter().any(|existing| existing == safe) {
+                        rejected.push(safe.to_owned());
+                    }
+                }
+            } else if !kept.contains(&scope) {
+                kept.push(scope);
+            }
+        }
+        if !kept
+            .iter()
+            .any(|scope| *scope != OAUTH_OFFLINE_ACCESS_SCOPE)
+        {
+            return Err(OAuthAuthorizeError::InvalidScope("empty scope"));
+        }
+        kept
+    } else {
+        Vec::new()
+    };
+    let granted = if raw.is_some() {
+        normalize_oauth_scopes(Some(&selected.join(" ")), allow_list)?
+    } else {
+        let scopes = oauth_scopes_supported()
+            .iter()
+            .copied()
+            .filter(|scope| allowed.contains(scope))
+            .filter(|scope| !denied || !matches!(*scope, "admin" | "account:manage"))
+            .collect::<Vec<_>>();
+        if scopes.is_empty() {
+            return Err(OAuthAuthorizeError::InvalidScope("empty scope"));
+        }
+        scopes.join(" ")
+    };
+    Ok(OauthGrant { granted, rejected })
+}
+
+/// OAuth hosts, including Claude, may request every advertised scope. Narrow
+/// the grant for both dynamic and manual clients. Never widen the stored
+/// allow-list.
 pub(crate) fn normalize_authorize_scopes(
     requested: Option<&str>,
     client: &crate::models::OAuthClientRecord,
+    public_ingress: bool,
 ) -> Result<String, OAuthAuthorizeError> {
-    if client.dynamic_registration.is_none() {
-        return normalize_oauth_scopes(requested, &client.allowed_scopes);
-    }
-    let Some(raw) = requested.filter(|value| value.split_ascii_whitespace().next().is_some())
-    else {
-        return normalize_oauth_scopes(requested, &client.allowed_scopes);
-    };
-    let allowed: std::collections::HashSet<&str> =
-        client.allowed_scopes.split_ascii_whitespace().collect();
-    let mut narrower = Vec::new();
-    for scope in raw.split_ascii_whitespace() {
-        if scope != OAUTH_OFFLINE_ACCESS_SCOPE && !oauth_scopes_supported().contains(&scope) {
-            return Err(OAuthAuthorizeError::InvalidScope("invalid scope"));
-        }
-        if scope == OAUTH_OFFLINE_ACCESS_SCOPE || allowed.contains(scope) {
-            narrower.push(scope);
-        }
-    }
-    // An authorization request for only disallowed permissions must not
-    // quietly become a default grant (or an offline_access-only token).
-    if !narrower
-        .iter()
-        .any(|scope| *scope != OAUTH_OFFLINE_ACCESS_SCOPE)
-    {
-        return Err(OAuthAuthorizeError::InvalidScope("empty scope"));
-    }
-    normalize_oauth_scopes(Some(&narrower.join(" ")), &client.allowed_scopes)
+    Ok(narrow_oauth_grant(requested, &client.allowed_scopes, public_ingress)?.granted)
 }

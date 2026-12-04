@@ -54,7 +54,15 @@ manifests and a testing warning. Artifacts expire after **14 days** and
 may require a GitHub sign-in to download. Check the workflow run's exact
 source SHA and verify the installer against its `.sha256` file before testing.
 The dedicated CI job checks its repository, workflow/event identity and exact
-checked-out PR-head (or main-branch) source SHA **before compiling**. The
+checked-out source SHA **before compiling**. Upstream `yyjeqhc/webcodex` accepts
+only the designated same-repository PR head or a manual dispatch of `main`.
+On the owner's fork `yanbinzou/webcodex`, open **Actions**, choose **Windows
+Unified LOCAL PREVIEW (#1394)**, click **Run workflow**, and select branch
+`cursor/cloudflare-named-tunnel-recovery-cc28`. That workflow file already
+exists on the fork's default branch, so it is listed without merging this
+branch first; GitHub then runs the workflow and source from the selected
+branch. The fork path accepts a manual `refs/heads/*` dispatch of the exact
+commit and still rejects tags, pull-request events, and `release-build`. The
 manifest deliberately retains the local-preview markers, while the Artifact
 README records the actual GitHub run and checksum; it never borrows release
 provenance. GitHub hosting does **not** convert an unsigned Preview into an
@@ -66,6 +74,12 @@ published, source-verified build and review.
 A normal WebCodex/CLI build cannot accept a local-preview manifest. The
 feature-built candidate CLI requires an explicit --local-preview option on
 package-upgrade-preflight, package-upgrade-prepare and package-upgrade-verify.
+On a machine that already has an Environment, the same Preview installer keeps
+that candidate CLI for upgrade-preflight, upgrade-prepare and installer-verify,
+so the installed release CLI is not asked to accept the unsigned manifest. Those
+Environment commands still stop the owned services before the files are replaced.
+upgrade-finish and upgrade-rollback do not take --local-preview, and a published
+installer still delegates the Environment transaction to the installed CLI.
 The local-only path preserves identity matching, complete component digests,
 ownership and running-process checks, backup receipts, installed-hash
 verification, and rollback. Finish/rollback recover the original journal

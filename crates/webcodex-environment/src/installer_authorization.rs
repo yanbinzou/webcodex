@@ -79,15 +79,32 @@ pub fn verify_installer_targets(
             "Installer destinations must be absolute",
         ));
     }
-    let directory = directory.canonicalize().map_err(|_| {
+    let canonical = directory.canonicalize().map_err(|_| {
         diagnostic(
             "installer_targets",
             "The previous runtime directory is unavailable",
         )
     })?;
+    // NSIS passes InstallLocation without `\\?\`. The prepared receipt stores
+    // the canonical executable paths, which on Windows include that prefix.
+    // Accept only that spelling difference. A symlink, `.` or `..` resolves
+    // to a different literal path and is rejected.
+    #[cfg(windows)]
+    if !crate::upgrade::windows_package::windows_literal_paths_equivalent(&canonical, directory) {
+        return Err(diagnostic(
+            "installer_targets",
+            "The previous runtime directory is not canonical",
+        ));
+    }
+    #[cfg(not(windows))]
+    let directory = canonical.as_path();
     for name in ["webcodex", "webcodex-server", "webcodex-runner"] {
         let expected = directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        if receipt.targets.get(name) != Some(&expected) {
+        if receipt
+            .targets
+            .get(name)
+            .is_none_or(|recorded| !installer_path_matches(&expected, recorded))
+        {
             return Err(diagnostic(
                 "installer_targets",
                 "The package destinations do not match the prepared runtime",
@@ -131,7 +148,11 @@ pub fn verify_installer_targets(
         ));
     }
     if let Some(desktop) = desktop {
-        if receipt.desktop_target.as_ref() != Some(&desktop) {
+        if receipt
+            .desktop_target
+            .as_deref()
+            .is_none_or(|recorded| !installer_path_matches(&desktop, recorded))
+        {
             return Err(diagnostic(
                 "installer_targets",
                 "The managed Desktop target is absent or differs from the package destination",
@@ -139,6 +160,17 @@ pub fn verify_installer_targets(
         }
     }
     Ok(())
+}
+
+fn installer_path_matches(expected: &Path, recorded: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        crate::upgrade::windows_package::windows_literal_paths_equivalent(expected, recorded)
+    }
+    #[cfg(not(windows))]
+    {
+        expected == recorded
+    }
 }
 
 pub async fn authorize_prepared_installation(
@@ -281,6 +313,7 @@ pub async fn verify_installer_authorization(
         &authorization.receipt_path,
         candidate_dir,
         crate::unified_update::install::package::PackageInspection::InstallerHook,
+        false,
     )
     .await?;
     if receipt != authorization.receipt {
@@ -341,6 +374,9 @@ pub fn cancel_installer_authorization() -> SetupResultValue<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+    #[cfg(windows)]
+    use std::path::PathBuf;
 
     fn receipt(root: &Path) -> PreparedInstallationReceipt {
         PreparedInstallationReceipt {
@@ -435,6 +471,89 @@ mod tests {
                 .receipt
                 .operation_id,
             "operation"
+        );
+    }
+
+    #[test]
+    fn plain_windows_runtime_spelling_matches_verbatim_receipt_targets() {
+        let verbatim = Path::new(r"\\?\D:\WebCodex Desktop\webcodex-runtime");
+        for (plain_file, verbatim_file) in [
+            (
+                r"D:\WebCodex Desktop\webcodex-runtime\webcodex.exe",
+                r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex.exe",
+            ),
+            (
+                r"D:\WebCodex Desktop\webcodex-runtime\webcodex-server.exe",
+                r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex-server.exe",
+            ),
+            (
+                r"D:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe",
+                r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe",
+            ),
+        ] {
+            assert!(
+                crate::upgrade::windows_package::windows_literal_paths_equivalent(
+                    Path::new(plain_file),
+                    Path::new(verbatim_file),
+                ),
+                "{plain_file}"
+            );
+        }
+        assert!(
+            crate::upgrade::windows_package::windows_literal_paths_equivalent(
+                Path::new(r"D:\WebCodex Desktop\WebCodex.exe"),
+                Path::new(r"\\?\D:\WebCodex Desktop\WebCodex.exe"),
+            )
+        );
+        assert!(
+            !crate::upgrade::windows_package::windows_literal_paths_equivalent(
+                Path::new(r"D:\WebCodex Desktop\webcodex-runtime\..\webcodex-runtime"),
+                verbatim,
+            )
+        );
+        assert!(
+            !crate::upgrade::windows_package::windows_literal_paths_equivalent(
+                Path::new(r"\\.\D:\WebCodex Desktop\webcodex-runtime"),
+                verbatim,
+            )
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn installer_accepts_plain_runtime_dir_for_verbatim_receipt_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = temp.path().join("webcodex-runtime");
+        std::fs::create_dir(&runtime).unwrap();
+        let canonical = runtime.canonicalize().unwrap();
+        let text = canonical.to_str().unwrap();
+        let plain = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{rest}"))
+        } else {
+            PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text))
+        };
+        assert_ne!(plain, canonical);
+        let receipt = PreparedInstallationReceipt {
+            package_flavor: crate::unified_update::PackageFlavor::Full,
+            installer_target: None,
+            schema_version: 1,
+            operation_id: "operation".into(),
+            environment_id: "environment".into(),
+            owner_identity: "S-1-5-21-1".into(),
+            manifest_sha256: "a".repeat(64),
+            environment_dir: plain.clone(),
+            targets: ["webcodex", "webcodex-server", "webcodex-runner"]
+                .into_iter()
+                .map(|name| (name.into(), canonical.join(format!("{name}.exe"))))
+                .collect(),
+            desktop_target: Some(canonical.parent().unwrap().join("WebCodex.exe")),
+        };
+        verify_installer_targets(&receipt, &plain).unwrap();
+        assert_eq!(
+            verify_installer_targets(&receipt, &plain.join(".."))
+                .unwrap_err()
+                .code,
+            "installer_targets"
         );
     }
 }

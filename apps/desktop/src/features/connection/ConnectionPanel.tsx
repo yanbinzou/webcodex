@@ -16,11 +16,12 @@ import { FirstRun } from "../onboarding/FirstRun";
 import { LocalMigrationSetup } from "../onboarding/LocalMigrationSetup";
 import { FirstReadGuide } from "../onboarding/FirstRunCompletion";
 import { ConnectionEditor } from "./ConnectionEditor";
+import { ClaudeConnections } from "./ClaudeConnections";
 import { GeminiConnections } from "./GeminiConnections";
 import { ConnectionCard } from "./ConnectionCard";
 
 export function ConnectionPanel({ state, onState, onSettings, initialClient, chatgptActivityQueryStatus }: {
-  initialClient?: "chatgpt" | "gemini";
+  initialClient?: "chatgpt" | "gemini" | "claude";
   chatgptActivityQueryStatus?: ChatgptActivityQueryStatus;
   state: DesktopState;
   onState: (state: DesktopState) => void;
@@ -191,6 +192,11 @@ export function ConnectionPanel({ state, onState, onSettings, initialClient, cha
     </div>}
     {saved && <p role="status" className="workspace-notice">{c("saved")}</p>}
     <GeminiConnections key={environmentId} state={state} profiles={cloudflareProfiles} preparation={preparation} preparing={busyId === "__gemini__"}
+      busy={disabled || !state.connections || profiles.config_error} canStart={persistentLocal && state.readiness.server === "ready" && busyId !== "__server__" && state.current_operation?.kind !== "environment_service"}
+      onPrepare={profile => void prepareGemini(profile)} onNamed={() => setEditor({profile: null, geminiNamed: true})}
+      onRepair={() => onSettings("runtime")} onRestartServer={persistentLocal && !serverRestartRequired ? () => void runServer("restart") : undefined}
+      onEdit={profile => setEditor({profile})} onDelete={profile => { setFailed(null); setDeleting(profile); }} />
+    <ClaudeConnections state={state} profiles={cloudflareProfiles} preparing={busyId === "__gemini__"}
       busy={disabled || !state.connections || profiles.config_error} canStart={persistentLocal && state.readiness.server === "ready" && busyId !== "__server__" && state.current_operation?.kind !== "environment_service"}
       onPrepare={profile => void prepareGemini(profile)} onNamed={() => setEditor({profile: null, geminiNamed: true})}
       onRepair={() => onSettings("runtime")} onRestartServer={persistentLocal && !serverRestartRequired ? () => void runServer("restart") : undefined}

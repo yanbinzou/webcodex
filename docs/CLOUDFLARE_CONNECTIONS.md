@@ -25,7 +25,7 @@ Equivalent CLI configuration, using the selected Environment:
 webcodex environment configure-tunnel personal \
   --provider cloudflare_named --host embedded --autostart true \
   --public-origin https://mcp.example.com --tunnel-id YOUR_TUNNEL_ID \
-  --token-file /secure/cloudflare-token --json
+  --token-file /secure/cloudflare-token --protocol auto --json
 
 webcodex environment configure-tunnel trial \
   --provider cloudflare_quick --host embedded --autostart false --json
@@ -136,6 +136,8 @@ installer-granted protected runtime materializations instead of
 reading the user's root catalog. Changed/new protected metadata requires an
 explicit stopped-owner Server apply/restart to grant its exact service identity;
 unchanged files preserve their existing ACL. No broad root-directory ACL is added.
+
+Named Tunnel transport defaults to `auto` (cloudflared selects the edge protocol and WebCodex omits `--protocol`). `--protocol http2` or `--protocol quic` is stored with the profile and passed on the next launch, including after Server or Desktop restart. Quick Tunnel always launches with `--protocol http2` and rejects another protocol. In `auto`, repeated QUIC registration failures retry that same Named connector with HTTP/2. A live process with zero edge connections or a sustained `/ready` 503 restarts only that connector, with exponential backoff and at most five restarts in fifteen minutes. OpenAI tunnels are not restarted by this loop. Status exposes the configured protocol, the observed protocol, edge connection count, reconnect count, and the last redacted start or disconnect reason. Diagnostic files under the profile `diagnostics` directory are size-capped, rotated, and scrubbed of tokens, authorization headers, cookies, and JWTs.
 
 cloudflared runs with an isolated home/config and a minimal environment. Both
 providers use `ManagedChild` process-tree ownership (Unix process groups and

@@ -80,6 +80,7 @@ pub enum ResourceKind {
     Contributing,
     DesktopDevelopment,
     GeminiApps,
+    ClaudeAi,
 }
 
 #[derive(Debug, Clone, Serialize)]

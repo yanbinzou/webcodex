@@ -23,6 +23,7 @@ fn config(id: TunnelProfileId) -> TunnelProfileConfigSnapshot {
         source: TunnelConfigSource::File,
         host_mode: webcodex_environment::TunnelHostMode::Standalone,
         server_restart_required: false,
+        transport_protocol: webcodex_environment::CloudflareTransportProtocol::Auto,
     }
 }
 fn snapshot(ids: &[TunnelProfileId]) -> ConnectionsSnapshot {

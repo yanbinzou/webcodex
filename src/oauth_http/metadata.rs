@@ -2,11 +2,13 @@ use salvo::prelude::*;
 
 use super::{oauth_discovery_scopes_supported, OAUTH_OFFLINE_ACCESS_SCOPE};
 
-fn advertised_scopes(config: &crate::Config) -> Vec<&'static str> {
+fn advertised_scopes(config: &crate::Config, public_ingress: bool) -> Vec<&'static str> {
     if config.oauth2.project_share_grant_id.is_some() {
         let mut scopes = crate::auth::PROJECT_SHARE_OAUTH_SCOPES.to_vec();
         scopes.push(OAUTH_OFFLINE_ACCESS_SCOPE);
         scopes
+    } else if public_ingress {
+        super::oauth_public_ingress_discovery_scopes()
     } else {
         oauth_discovery_scopes_supported()
     }
@@ -47,8 +49,10 @@ pub(crate) async fn oauth_metadata(depot: &mut Depot, res: &mut Response) {
     // A global OAuth client may have a narrower registered scope ceiling.
     // An unqualified resource-level All-scopes request would then fail
     // invalid_scope. Only a Project Share has a fixed, authorizable ceiling.
-    if config.oauth2.project_share_grant_id.is_some() {
-        metadata["scopes_supported"] = serde_json::json!(advertised_scopes(&config));
+    let public_ingress = crate::public_ingress_auth::entry(depot).is_some();
+    if config.oauth2.project_share_grant_id.is_some() || public_ingress {
+        metadata["scopes_supported"] =
+            serde_json::json!(advertised_scopes(&config, public_ingress));
     }
 
     res.render(Json(metadata));
@@ -89,7 +93,10 @@ pub(crate) async fn oauth_authorization_server_metadata(depot: &mut Depot, res: 
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["client_secret_post"],
         "authorization_response_iss_parameter_supported": config.oauth2.https_issuer().is_some(),
-        "scopes_supported": advertised_scopes(&config),
+        "scopes_supported": advertised_scopes(
+            &config,
+            crate::public_ingress_auth::entry(depot).is_some(),
+        ),
     });
 
     if config
