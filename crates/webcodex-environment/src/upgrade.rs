@@ -291,6 +291,79 @@ fn prepared_receipt(root: &Path, journal: &UpgradeJournal) -> PreparedInstallati
     }
 }
 
+/// Windows `fs::canonicalize` stores `\\?\` (or `\\?\UNC\`) on an otherwise
+/// canonical path. Installer arguments and `environment.json` can differ by
+/// only that prefix. `.`, `..`, device paths and a different directory stay
+/// distinct; this does not resolve links.
+fn installation_paths_equivalent(left: &Path, right: &Path) -> bool {
+    installation_paths_equivalent_for(left, right, cfg!(windows))
+}
+
+fn installation_paths_equivalent_for(left: &Path, right: &Path, windows_spelling: bool) -> bool {
+    if windows_spelling {
+        windows_package::windows_literal_paths_equivalent(left, right)
+    } else {
+        left == right
+    }
+}
+
+fn installation_path_maps_equivalent(
+    left: &BTreeMap<String, PathBuf>,
+    right: &BTreeMap<String, PathBuf>,
+    windows_spelling: bool,
+) -> bool {
+    left.len() == right.len()
+        && left.iter().all(|(name, path)| {
+            right.get(name).is_some_and(|other| {
+                installation_paths_equivalent_for(path, other, windows_spelling)
+            })
+        })
+}
+
+fn prepared_receipt_matches(
+    receipt: &PreparedInstallationReceipt,
+    expected: &PreparedInstallationReceipt,
+) -> bool {
+    prepared_receipt_matches_for(receipt, expected, cfg!(windows))
+}
+
+fn prepared_receipt_matches_for(
+    receipt: &PreparedInstallationReceipt,
+    expected: &PreparedInstallationReceipt,
+    windows_spelling: bool,
+) -> bool {
+    receipt.package_flavor == expected.package_flavor
+        && receipt.installer_target == expected.installer_target
+        && receipt.schema_version == expected.schema_version
+        && receipt.operation_id == expected.operation_id
+        && receipt.environment_id == expected.environment_id
+        && installation_paths_equivalent_for(
+            &receipt.environment_dir,
+            &expected.environment_dir,
+            windows_spelling,
+        )
+        && receipt.owner_identity == expected.owner_identity
+        && receipt.manifest_sha256 == expected.manifest_sha256
+        && installation_path_maps_equivalent(&receipt.targets, &expected.targets, windows_spelling)
+        && match (&receipt.desktop_target, &expected.desktop_target) {
+            (Some(left), Some(right)) => {
+                installation_paths_equivalent_for(left, right, windows_spelling)
+            }
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+fn environment_root_is_canonical(root: &Path) -> SetupResultValue<bool> {
+    let canonical = root.canonicalize().map_err(|_| SetupDiagnostic::io())?;
+    Ok(installation_paths_equivalent(&canonical, root))
+}
+
+fn recorded_desktop_target_matches(binaries: &RuntimeBinaries, recorded: &Path) -> bool {
+    managed_desktop_target(binaries)
+        .is_some_and(|target| installation_paths_equivalent(&target, recorded))
+}
+
 fn write_prepared_receipt(
     store: &EnvironmentStore,
     journal: &UpgradeJournal,
@@ -444,7 +517,10 @@ pub(crate) async fn verify_prepared_installation_for(
         ));
     }
     let root = receipt_path.parent().ok_or_else(SetupDiagnostic::io)?;
-    if root.canonicalize().map_err(|_| SetupDiagnostic::io())? != root {
+    // The supplied directory must already be the canonical directory.
+    // Windows adds `\\?\` in `canonicalize`; that prefix alone is not a
+    // different directory. Symlinks, reparse points, `.` and `..` still fail.
+    if !environment_root_is_canonical(root)? {
         return Err(error(
             "upgrade_receipt",
             "The prepared environment directory must be canonical",
@@ -458,7 +534,7 @@ pub(crate) async fn verify_prepared_installation_for(
         )
     })?;
     if receipt.schema_version != receipt.package_flavor.source_schema()
-        || receipt.environment_dir != root
+        || !installation_paths_equivalent(&receipt.environment_dir, root)
         || receipt.operation_id.is_empty()
         || receipt.environment_id.is_empty()
     {
@@ -493,7 +569,7 @@ pub(crate) async fn verify_prepared_installation_for(
     }
     if journal.phase != Phase::SnapshotReady
         || (!local_preview && !journal.candidate.provenance_verified)
-        || receipt != prepared_receipt(root, &journal)
+        || !prepared_receipt_matches(&receipt, &prepared_receipt(root, &journal))
     {
         return Err(error(
             "upgrade_receipt",
@@ -527,8 +603,7 @@ pub(crate) async fn verify_prepared_installation_for(
     verify_candidate_executable_headers(&candidate)?;
     verify_service_inventory(&journal)?;
     if let Some(desktop) = &journal.desktop {
-        if managed_desktop_target(&journal.record.request.binaries).as_ref()
-            != Some(&desktop.target)
+        if !recorded_desktop_target_matches(&journal.record.request.binaries, &desktop.target)
             || desktop_installed_hash(&desktop.backup)? != desktop.sha256
             || desktop_installed_hash(&desktop.target)? != desktop.sha256
             || desktop_directory_modes_hash(&desktop.backup)? != desktop.directory_modes_sha256
@@ -3437,6 +3512,159 @@ mod tests {
         );
         journal.operation_id = uuid::Uuid::new_v4().to_string();
         assert_ne!(receipt, prepared_receipt(root, &journal));
+    }
+
+    fn windows_program(name: &str, target: &str) -> ProgramBackup {
+        ProgramBackup {
+            target: PathBuf::from(target),
+            backup: PathBuf::from(format!(
+                r"\\?\D:\WebCodex Data\upgrade-backups\op\{name}.exe"
+            )),
+            sha256: "ab".into(),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn prepared_receipt_accepts_windows_verbatim_prefix_and_rejects_jumps() {
+        let verbatim_root = Path::new(r"\\?\D:\WebCodex Data\environment");
+        let plain_root = Path::new(r"D:\WebCodex Data\environment");
+        let mut journal = fixture(verbatim_root, Phase::SnapshotReady);
+        journal.programs = vec![
+            windows_program(
+                "webcodex",
+                r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex.exe",
+            ),
+            windows_program(
+                "webcodex-server",
+                r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex-server.exe",
+            ),
+            windows_program(
+                "webcodex-runner",
+                r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe",
+            ),
+        ];
+        journal.desktop = Some(DesktopBackup {
+            target: PathBuf::from(r"\\?\D:\WebCodex Desktop\WebCodex.exe"),
+            backup: PathBuf::from(r"\\?\D:\WebCodex Data\upgrade-backups\op\desktop"),
+            sha256: "cd".into(),
+            directory_modes_sha256: String::new(),
+        });
+        let stored = prepared_receipt(verbatim_root, &journal);
+        journal.programs[0].target =
+            PathBuf::from(r"D:\WebCodex Desktop\webcodex-runtime\webcodex.exe");
+        journal.programs[1].target =
+            PathBuf::from(r"D:\WebCodex Desktop\webcodex-runtime\webcodex-server.exe");
+        journal.programs[2].target =
+            PathBuf::from(r"D:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe");
+        journal.desktop.as_mut().unwrap().target =
+            PathBuf::from(r"D:\WebCodex Desktop\WebCodex.exe");
+        let supplied = prepared_receipt(plain_root, &journal);
+        assert_ne!(stored, supplied);
+        assert!(prepared_receipt_matches_for(&stored, &supplied, true));
+        assert!(!prepared_receipt_matches_for(&stored, &supplied, false));
+        if cfg!(windows) {
+            assert!(prepared_receipt_matches(&stored, &supplied));
+        } else {
+            assert!(!prepared_receipt_matches(&stored, &supplied));
+        }
+        assert!(installation_paths_equivalent_for(
+            Path::new(r"\\?\D:\WebCodex Data\environment"),
+            Path::new(r"D:\WebCodex Data\environment"),
+            true,
+        ));
+        for rejected in [
+            r"D:\WebCodex Data\environment\..\environment",
+            r"D:\WebCodex Data\environment\.",
+            r"\\?\D:\WebCodex Data\environment\..\environment",
+            r"\\.\D:\WebCodex Data\environment",
+            r"E:\WebCodex Data\environment",
+            r"D:\WebCodex Data\environment\",
+        ] {
+            assert!(
+                !installation_paths_equivalent_for(verbatim_root, Path::new(rejected), true),
+                "{rejected}"
+            );
+        }
+        let mut jumped = supplied.clone();
+        jumped.environment_dir = PathBuf::from(r"D:\WebCodex Data\environment\..\environment");
+        assert!(!prepared_receipt_matches_for(&stored, &jumped, true));
+        let mut other_desktop = supplied.clone();
+        other_desktop.desktop_target = Some(PathBuf::from(r"D:\Other\WebCodex.exe"));
+        assert!(!prepared_receipt_matches_for(&stored, &other_desktop, true));
+        let mut device = supplied.clone();
+        device.targets.insert(
+            "webcodex".into(),
+            PathBuf::from(r"\\.\D:\WebCodex Desktop\webcodex-runtime\webcodex.exe"),
+        );
+        assert!(!prepared_receipt_matches_for(&stored, &device, true));
+    }
+
+    #[test]
+    fn environment_root_rejects_symlink_dot_and_parent_directory() {
+        let directory = crate::test_tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        assert!(environment_root_is_canonical(&root).unwrap());
+        #[cfg(windows)]
+        {
+            let text = root.to_str().unwrap();
+            let plain = text
+                .strip_prefix(r"\\?\UNC\")
+                .map(|rest| format!(r"\\{rest}"))
+                .or_else(|| text.strip_prefix(r"\\?\").map(str::to_string))
+                .unwrap_or_else(|| text.to_string());
+            assert_ne!(plain, text);
+            assert!(environment_root_is_canonical(Path::new(&plain)).unwrap());
+        }
+        std::fs::create_dir(root.join("child")).unwrap();
+        assert!(!environment_root_is_canonical(&root.join("child").join("..")).unwrap());
+        // `Path` equality ignores a `.` component, so the host check cannot
+        // see it. The Windows literal comparison still rejects that spelling.
+        assert!(!windows_package::windows_literal_paths_equivalent(
+            Path::new(r"\\?\D:\WebCodex Data\environment"),
+            Path::new(r"D:\WebCodex Data\environment\."),
+        ));
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            std::os::unix::fs::symlink(root.join("child"), &link).unwrap();
+            assert!(!environment_root_is_canonical(&link).unwrap());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recorded_desktop_target_accepts_verbatim_prefix_only() {
+        let binaries = RuntimeBinaries {
+            cli: PathBuf::from(r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex.exe"),
+            server: PathBuf::from(r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex-server.exe"),
+            runner: PathBuf::from(r"\\?\D:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe"),
+        };
+        assert!(recorded_desktop_target_matches(
+            &binaries,
+            Path::new(r"D:\WebCodex Desktop\WebCodex.exe"),
+        ));
+        assert!(recorded_desktop_target_matches(
+            &binaries,
+            Path::new(r"\\?\D:\WebCodex Desktop\WebCodex.exe"),
+        ));
+        assert!(!recorded_desktop_target_matches(
+            &binaries,
+            Path::new(r"D:\WebCodex Desktop\..\WebCodex Desktop\WebCodex.exe"),
+        ));
+        assert!(!recorded_desktop_target_matches(
+            &binaries,
+            Path::new(r"\\.\D:\WebCodex Desktop\WebCodex.exe"),
+        ));
+        let plain = RuntimeBinaries {
+            cli: PathBuf::from(r"D:\WebCodex Desktop\webcodex-runtime\webcodex.exe"),
+            server: PathBuf::from(r"D:\WebCodex Desktop\webcodex-runtime\webcodex-server.exe"),
+            runner: PathBuf::from(r"D:\WebCodex Desktop\webcodex-runtime\webcodex-runner.exe"),
+        };
+        assert!(recorded_desktop_target_matches(
+            &plain,
+            Path::new(r"\\?\D:\WebCodex Desktop\WebCodex.exe"),
+        ));
     }
 
     #[test]

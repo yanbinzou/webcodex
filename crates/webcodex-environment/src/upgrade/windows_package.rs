@@ -73,9 +73,19 @@ fn require_windows() -> SetupResultValue<()> {
 // `..`, links, or device paths; owner and reparse checks still use the
 // installer-supplied path itself.
 pub(super) fn windows_install_paths_equivalent(left: &Path, right: &Path) -> bool {
+    // Identical paths stay equivalent on every OS. `Path` equality also
+    // ignores a `.` component, so callers that must reject `.` use
+    // `windows_literal_paths_equivalent` instead of this fast path.
     if left == right {
         return true;
     }
+    windows_literal_paths_equivalent(left, right)
+}
+
+/// Compare two absolute Windows paths after removing only a `\\?\` prefix.
+/// `.`, `..`, device paths and a different directory do not match, even when
+/// `Path` equality would ignore a dot component.
+pub(super) fn windows_literal_paths_equivalent(left: &Path, right: &Path) -> bool {
     match (
         windows_literal_install_path(left),
         windows_literal_install_path(right),
