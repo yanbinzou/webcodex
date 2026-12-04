@@ -364,6 +364,20 @@ fn recorded_desktop_target_matches(binaries: &RuntimeBinaries, recorded: &Path) 
         .is_some_and(|target| installation_paths_equivalent(&target, recorded))
 }
 
+fn restore_program_paths_match(item: &ProgramBackup, installed: &Path, backup: &Path) -> bool {
+    restore_program_paths_match_for(item, installed, backup, cfg!(windows))
+}
+
+fn restore_program_paths_match_for(
+    item: &ProgramBackup,
+    installed: &Path,
+    backup: &Path,
+    windows_spelling: bool,
+) -> bool {
+    installation_paths_equivalent_for(&item.target, installed, windows_spelling)
+        && installation_paths_equivalent_for(&item.backup, backup, windows_spelling)
+}
+
 fn write_prepared_receipt(
     store: &EnvironmentStore,
     journal: &UpgradeJournal,
@@ -405,7 +419,7 @@ fn verify_service_inventory(journal: &UpgradeJournal) -> SetupResultValue<()> {
         } else {
             spec.config_identity == journal.record.environment_id
         };
-        if !identity_matches || spec.program != *expected_program {
+        if !identity_matches || !installation_paths_equivalent(&spec.program, expected_program) {
             return Err(error(
                 "upgrade_service_inventory",
                 "A saved service differs from the installed environment",
@@ -1458,11 +1472,7 @@ pub async fn verify_same_installed_package(
     let candidate = verify_upgrade_candidate(candidate_dir)?;
     verify_published_provenance(&candidate).await?;
     verify_candidate_executable_headers(&candidate)?;
-    if !expected_runtime_dir.is_absolute()
-        || expected_runtime_dir
-            .canonicalize()
-            .map_err(|_| SetupDiagnostic::io())?
-            != expected_runtime_dir
+    if !expected_runtime_dir.is_absolute() || !environment_root_is_canonical(expected_runtime_dir)?
     {
         return Err(error(
             "installer_targets",
@@ -2807,9 +2817,8 @@ pub(crate) fn restore_programs_from_journal(
                     "A saved program is missing",
                 )
             })?;
-        if item.target != *target
-            || item.backup != backup_dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
-        {
+        let backup = backup_dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        if !restore_program_paths_match(item, target, &backup) {
             return Err(error(
                 "upgrade_restore_authorization",
                 "A restore path differs from the installed runtime",
@@ -2837,14 +2846,13 @@ pub(crate) fn restore_programs_from_journal(
         }
     }
     if let Some(desktop) = &journal.desktop {
-        if managed_desktop_target(&journal.record.request.binaries).as_ref()
-            != Some(&desktop.target)
-            || desktop.backup
-                != backup_dir.join(if cfg!(target_os = "macos") {
-                    "desktop.app"
-                } else {
-                    "desktop"
-                })
+        let backup = backup_dir.join(if cfg!(target_os = "macos") {
+            "desktop.app"
+        } else {
+            "desktop"
+        });
+        if !recorded_desktop_target_matches(&journal.record.request.binaries, &desktop.target)
+            || !installation_paths_equivalent(&desktop.backup, &backup)
         {
             return Err(error(
                 "upgrade_restore_authorization",
@@ -3630,6 +3638,88 @@ mod tests {
             std::os::unix::fs::symlink(root.join("child"), &link).unwrap();
             assert!(!environment_root_is_canonical(&link).unwrap());
         }
+    }
+
+    #[test]
+    fn verbatim_environment_and_plain_cli_paths_pass_verify_and_rollback() {
+        let plain_root = Path::new(r"D:\WebCodex Data\environment");
+        let verbatim_root = Path::new(r"\\?\D:\WebCodex Data\environment");
+        let plain_runtime = r"D:\WebCodex Desktop\webcodex-runtime";
+        let verbatim_runtime = r"\\?\D:\WebCodex Desktop\webcodex-runtime";
+        let mut journal = fixture(verbatim_root, Phase::SnapshotReady);
+        journal.candidate.source_workflow_ref = "webcodex/local-preview".into();
+        journal.candidate.source_workflow_run_id = 0;
+        journal.candidate.provenance_verified = false;
+        journal.record.request.binaries = RuntimeBinaries {
+            cli: PathBuf::from(format!(r"{verbatim_runtime}\webcodex.exe")),
+            server: PathBuf::from(format!(r"{verbatim_runtime}\webcodex-server.exe")),
+            runner: PathBuf::from(format!(r"{verbatim_runtime}\webcodex-runner.exe")),
+        };
+        journal.programs = ["webcodex", "webcodex-server", "webcodex-runner"]
+            .into_iter()
+            .map(|name| ProgramBackup {
+                target: PathBuf::from(format!(r"{verbatim_runtime}\{name}.exe")),
+                backup: PathBuf::from(format!(
+                    r"{plain}\upgrade-backups\op\{name}.exe",
+                    plain = plain_root.display()
+                )),
+                sha256: "ab".into(),
+                name: name.into(),
+            })
+            .collect();
+        journal.desktop = Some(DesktopBackup {
+            target: PathBuf::from(r"\\?\D:\WebCodex Desktop\WebCodex.exe"),
+            backup: PathBuf::from(format!(
+                r"{}\upgrade-backups\op\desktop",
+                plain_root.display()
+            )),
+            sha256: "cd".into(),
+            directory_modes_sha256: String::new(),
+        });
+        let stored = prepared_receipt(verbatim_root, &journal);
+        let supplied = prepared_receipt(plain_root, &journal);
+        assert!(prepared_receipt_matches_for(&stored, &supplied, true));
+        for name in ["webcodex", "webcodex-server", "webcodex-runner"] {
+            assert!(windows_package::windows_literal_paths_equivalent(
+                Path::new(&format!(r"{plain_runtime}\{name}.exe")),
+                &stored.targets[name],
+            ));
+            let item = journal
+                .programs
+                .iter()
+                .find(|item| item.name == name)
+                .unwrap();
+            assert!(restore_program_paths_match_for(
+                item,
+                Path::new(&format!(r"{plain_runtime}\{name}.exe")),
+                Path::new(&format!(
+                    r"{}\upgrade-backups\op\{name}.exe",
+                    plain_root.display()
+                )),
+                true,
+            ));
+            assert!(!restore_program_paths_match_for(
+                item,
+                Path::new(&format!(r"{plain_runtime}\..\{name}.exe")),
+                Path::new(&format!(
+                    r"{}\upgrade-backups\op\{name}.exe",
+                    plain_root.display()
+                )),
+                true,
+            ));
+        }
+        let desktop = stored.desktop_target.clone().unwrap();
+        assert!(windows_package::windows_literal_paths_equivalent(
+            Path::new(r"D:\WebCodex Desktop\WebCodex.exe"),
+            &desktop,
+        ));
+        assert!(installation_paths_equivalent_for(
+            &journal.record.request.binaries.cli,
+            Path::new(&format!(r"{plain_runtime}\webcodex.exe")),
+            true,
+        ));
+        assert!(!local_preview_candidate(&journal.candidate) || cfg!(windows));
+        assert!(!journal.candidate.provenance_verified);
     }
 
     #[cfg(windows)]
