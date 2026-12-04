@@ -85,7 +85,7 @@ pub(super) fn windows_install_paths_equivalent(left: &Path, right: &Path) -> boo
 /// Compare two absolute Windows paths after removing only a `\\?\` prefix.
 /// `.`, `..`, device paths and a different directory do not match, even when
 /// `Path` equality would ignore a dot component.
-pub(super) fn windows_literal_paths_equivalent(left: &Path, right: &Path) -> bool {
+pub(crate) fn windows_literal_paths_equivalent(left: &Path, right: &Path) -> bool {
     match (
         windows_literal_install_path(left),
         windows_literal_install_path(right),
